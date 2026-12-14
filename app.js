@@ -57,6 +57,13 @@
     const at = new Date().toISOString();
     if (action === 'journal') data.journal.push({ id: String(Math.random()), at, plantId: p.plantId, author: p.author, text: p.text, intensity: p.intensity, stage: p.stage, source: p.source });
     if (action === 'photo') data.photos.push({ at, plantId: p.plantId, type: p.type, caption: p.caption, author: p.author, url: p.dataUrl });
+    if (action === 'addPlant') {
+      const id = String(Number(p.catalogId));
+      if (data.plants.some((x) => x.id === id)) throw new Error('No. ' + id + ' is already used. Pick another number.');
+      data.plants.push({ id, catalogId: id, name: p.hint || 'Demo plant', thaiName: '', phonetic: '', botanical: 'Demoia testii', zone: p.zone, visualId: '', scentProfile: 'Demo scent', speciesKey: 'Demoia testii' });
+      data.photos.push({ at, plantId: id, type: 'Garden', caption: 'Added with Gemini', author: p.author, url: p.dataUrl });
+      return { ok: true, plantId: id, name: p.hint || 'Demo plant', newSpecies: true, stories: 0, confidence: 'high' };
+    }
     if (action === 'story') data.stories.push({ at, speciesKey: p.speciesKey, title: p.title, region: p.region, text: p.text, source: p.source, author: p.author });
     return { ok: true, at };
   }
@@ -160,6 +167,7 @@
     const m = /^p\/([^/?]+)/.exec(h);
     if (m) return renderPlant(decodeURIComponent(m[1]));
     if (h.startsWith('labels')) return renderLabels();
+    if (h.startsWith('add')) return renderAdd();
     return renderHome();
   }
   window.addEventListener('hashchange', () => { window.scrollTo(0, 0); route(); });
@@ -179,7 +187,7 @@
 
     app.innerHTML =
       topbar('<a class="iconbtn" href="#/labels">QR labels</a>') +
-      '<section class="hero-title"><h1>What\'s in the air</h1><p class="muted">' + data.plants.length + ' plants · ' + data.journal.length + ' scent note' + (data.journal.length === 1 ? '' : 's') + '</p></section>' +
+      '<section class="hero-title"><h1>What\'s in the air</h1><p class="muted">' + data.plants.length + ' plants · ' + data.journal.length + ' scent note' + (data.journal.length === 1 ? '' : 's') + '</p><a class="btn add-btn" href="#/add">+ Add a plant</a></section>' +
       (nowCards ? '<div class="section-label">Smelling now · last ' + RECENT_DAYS + ' days</div><div class="now-strip">' + nowCards + '</div>' : '') +
       '<input class="search" id="q" type="search" placeholder="Search name, Thai name, scent…" value="' + esc(homeFilter.q) + '">' +
       '<div class="chips" role="group" aria-label="Zone">' +
@@ -457,6 +465,70 @@
       img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
       img.src = url;
     });
+  }
+
+  // ------------------------------------------------------------ add a plant (Gemini identifies it)
+  function nextFreeId() {
+    return Math.max(0, ...data.plants.map((p) => Number(p.id) || 0)) + 1;
+  }
+
+  function renderAdd() {
+    const zones = [...new Set(data.plants.map((p) => p.zone).filter(Boolean))].sort();
+    app.innerHTML = topbar('<a class="iconbtn" href="#/">All plants</a>') +
+      '<section class="hero-title"><h1>Add a plant</h1><p class="muted">Take a photo and give it a number. Gemini identifies it and fills in its names, scent, care, species details and stories.</p></section>' +
+      '<form class="card add-form" id="addForm">' +
+      '<label class="field">Photo<input id="file" type="file" accept="image/*" required></label><img class="preview hidden" id="pv" alt="">' +
+      '<label class="field">Catalog number<input id="catId" inputmode="numeric" required value="' + nextFreeId() + '"></label>' +
+      '<label class="field">Where is it?<select id="zone"><option value="">Not decided yet</option>' + zones.map((z) => '<option>' + esc(z) + '</option>').join('') + '</select></label>' +
+      '<label class="field">What is it? (optional, helps Gemini)<input id="hint" maxlength="200" placeholder="e.g. Cape gardenia, Thai jasmine"></label>' +
+      '<label class="field">Pot or box (optional)<input id="container" maxlength="200" placeholder="Gemini will describe it from the photo if blank"></label>' +
+      '<label class="field">How many in it?<input id="qty" inputmode="numeric" value="1" maxlength="20"></label>' +
+      authorPicker() +
+      '<p class="error"></p><p class="faint hidden" id="progress"></p>' +
+      '<button class="btn primary" id="save">Identify &amp; add</button></form>';
+    const form = document.getElementById('addForm');
+    wireChips(form);
+    let dataUrl = '';
+    form.querySelector('#file').onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      try {
+        dataUrl = await shrink(f, 1600, 0.84);
+        const pv = form.querySelector('#pv'); pv.src = dataUrl; pv.classList.remove('hidden');
+      } catch (err) { form.querySelector('.error').textContent = 'Could not read that image.'; }
+    };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = form.querySelector('.error');
+      const btn = form.querySelector('#save');
+      const progress = form.querySelector('#progress');
+      err.textContent = '';
+      if (!dataUrl) { err.textContent = 'Take or choose a photo first.'; return; }
+      const author = form.querySelector('#author').value.trim();
+      store.set(STORE.author, author);
+      btn.disabled = true;
+      const started = Date.now();
+      progress.classList.remove('hidden');
+      const tick = () => { progress.textContent = 'Gemini is identifying the plant… ' + Math.round((Date.now() - started) / 1000) + 's (usually 10–30 seconds)'; };
+      tick(); const timer = setInterval(tick, 1000);
+      try {
+        const res = await apiPost('addPlant', {
+          catalogId: form.querySelector('#catId').value.trim(), dataUrl,
+          zone: form.querySelector('#zone').value, hint: form.querySelector('#hint').value.trim(),
+          container: form.querySelector('#container').value.trim(), qty: form.querySelector('#qty').value.trim(), author,
+        });
+        clearInterval(timer);
+        await load(true);
+        location.hash = '#/p/' + encodeURIComponent(res.plantId);
+        toast(res.confidence === 'low'
+          ? 'Added No. ' + pad(res.plantId) + ', but Gemini wasn\'t sure. Check the name.'
+          : 'Added No. ' + pad(res.plantId) + ': ' + res.name + '. Check the details.');
+      } catch (e2) {
+        clearInterval(timer);
+        progress.classList.add('hidden');
+        err.textContent = e2.message;
+        btn.disabled = false;
+      }
+    };
   }
 
   // ------------------------------------------------------------ QR labels

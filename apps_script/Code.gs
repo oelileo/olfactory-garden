@@ -73,6 +73,7 @@ function onOpen() {
     .createMenu('Olfactory Garden')
     .addItem('1. Set up / sync app tabs', 'setup')
     .addItem('Fetch missing bloom images (Wikipedia)', 'fetchBloomImages')
+    .addItem('Set Gemini API key (for "Add a plant")', 'setGeminiKey')
     .addSeparator()
     .addItem('Clean up sheet layout (backs up first)', 'cleanUpLayout')
     .addToUi();
@@ -243,6 +244,8 @@ function doGet(e) {
 function doPost(e) {
   return respond_(function () {
     const body = JSON.parse(e.postData.contents || '{}');
+    // addPlant waits on Gemini for several seconds, so it takes the lock itself, only while writing.
+    if (body.action === 'addPlant') return addPlant_(body);
     const handlers = { journal: addJournal_, photo: addPhoto_, story: addStory_ };
     const fn = handlers[body.action];
     if (!fn) throw new Error('Unknown action: ' + body.action);

@@ -42,6 +42,18 @@ Seeded species details and stories are marked *Seed — verify*. They're a start
 
 After later script edits, go to *Deploy → Manage deployments → Edit → Version: New version*. This keeps the same URL.
 
+## Adding plants from a phone (Gemini)
+
+In the app, tap **+ Add a plant**, take a photo, check the catalog number (the next free one is filled in), pick the zone and tap **Identify & add**. Gemini identifies the plant and the script writes:
+
+- a **Master Catalogue** row (names, botanical name, visual ID, scent, care; the pot is described from the photo unless you type it),
+- a **Species** row and 2–3 **Stories** if the species is new (Added By holds each story's source link),
+- the photo, as the plant's garden photo.
+
+A number that's already taken is refused, and nothing is written if Gemini can't identify the plant. AI-written details should be checked in the sheet.
+
+**One-time setup:** create a key at aistudio.google.com (**Get API key**), then in the sheet run **Olfactory Garden → Set Gemini API key** and paste it. The script picks the newest stable Gemini *flash* model and remembers it; if Google retires that model it picks again automatically. Leave billing off on the key's Google Cloud project, so the free tier's limits apply and nothing can be charged.
+
 ## Day-to-day
 
 - **New plant:** Wade adds a row to Master Catalogue, then you run *Set up / sync app tabs* again. That creates its Species row and fetches a bloom image. Re-running is safe: it only fills empty cells.
