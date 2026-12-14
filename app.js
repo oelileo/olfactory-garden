@@ -11,6 +11,8 @@
   const SOURCES = ['Flowers', 'Leaves (crushed)', 'In the air', 'Fruit / peel'];
   const MONTHS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
   const RECENT_DAYS = 14;
+  const ZONES = ['Zone 1', 'Zone 2', 'Zone 3', 'Zone 4', 'Zone 5'];
+  const CONTAINERS = ['Pot', 'Box', 'Big Box (Rectangle)'];
   // Shown when a plant has no bloom/leaf image anywhere yet: a quiet leaf illustration in brand colours.
   const NATURE_FALLBACK = '<div class="nature"><svg viewBox="0 0 120 120" aria-hidden="true"><path d="M60 14C92 30 100 72 60 106 20 72 28 30 60 14z" fill="var(--primary-soft)" stroke="var(--primary)" stroke-width="2.5"/><path d="M60 26v76M60 50l-16-12M60 50l16-12M60 70l-20-14M60 70l20-14M60 88l-14-10M60 88l14-10" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg><span>No photo yet. Add one with “Add photo”.</span></div>';
 
@@ -527,15 +529,14 @@
   }
 
   function renderAdd() {
-    const zones = [...new Set(data.plants.map((p) => p.zone).filter(Boolean))].sort();
     app.innerHTML = topbar('<a class="iconbtn" href="#/">All plants</a>') +
       '<section class="hero-title"><h1>Add a plant</h1><p class="muted">Take a photo and give it a number. Gemini identifies it and fills in its names, scent, care, species details and stories.</p></section>' +
       '<form class="card add-form" id="addForm">' +
       '<label class="field">Photo<input id="file" type="file" accept="image/*" required></label><img class="preview hidden" id="pv" alt="">' +
       '<label class="field">Catalog number<input id="catId" inputmode="numeric" required value="' + nextFreeId() + '"></label>' +
-      '<label class="field">Where is it?<select id="zone"><option value="">Not decided yet</option>' + zones.map((z) => '<option>' + esc(z) + '</option>').join('') + '</select></label>' +
+      '<div class="field"><span class="faint">Where is it?</span>' + chipGroup('zone', ZONES) + '</div>' +
       '<label class="field">What is it? (optional, helps Gemini)<input id="hint" maxlength="200" placeholder="e.g. Cape gardenia, Thai jasmine"></label>' +
-      '<label class="field">Pot or box (optional)<input id="container" maxlength="200" placeholder="Gemini will describe it from the photo if blank"></label>' +
+      '<div class="field"><span class="faint">What is it in? (Gemini picks from the photo if you skip this)</span>' + chipGroup('container', CONTAINERS) + '</div>' +
       '<label class="field">How many in it?<input id="qty" inputmode="numeric" value="1" maxlength="20"></label>' +
       authorPicker() +
       '<p class="error"></p><p class="faint hidden" id="progress"></p>' +
@@ -567,8 +568,8 @@
       try {
         const res = await apiPost('addPlant', {
           catalogId: form.querySelector('#catId').value.trim(), dataUrl,
-          zone: form.querySelector('#zone').value, hint: form.querySelector('#hint').value.trim(),
-          container: form.querySelector('#container').value.trim(), qty: form.querySelector('#qty').value.trim(), author,
+          zone: chipValue(form, 'zone'), hint: form.querySelector('#hint').value.trim(),
+          container: chipValue(form, 'container'), qty: form.querySelector('#qty').value.trim(), author,
         });
         clearInterval(timer);
         await load(true);

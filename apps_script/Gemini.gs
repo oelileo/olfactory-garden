@@ -50,8 +50,8 @@ function addPlant_(b) {
     const row = identityFields_(info);
     row['Catalog ID'] = rawId;
     row['Qty in Container'] = clean_(b.qty, 20) || '1';
-    row['Container Type & Setup'] = clean_(b.container, 200) || info.containerFromPhoto;
-    row['Master Plan Zone'] = clean_(b.zone, 200);
+    row['Container Type & Setup'] = normalizeContainer_(b.container) || normalizeContainer_(info.containerFromPhoto);
+    row['Master Plan Zone'] = normalizeZone_(b.zone);
     appendByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', row);
     const sp = ensureSpecies_(info);
     addPhoto_({ plantId: id, type: 'Garden', dataUrl: b.dataUrl, caption: 'Added with Gemini', author: b.author });
@@ -95,8 +95,8 @@ function fixPlant_(b) {
     .slice(0, 10);
   const details = {};
   if (info.qty) details['Qty in Container'] = info.qty;
-  if (info.container) details['Container Type & Setup'] = info.container;
-  if (info.zone) details['Master Plan Zone'] = info.zone;
+  if (normalizeContainer_(info.container)) details['Container Type & Setup'] = normalizeContainer_(info.container);
+  if (normalizeZone_(info.zone)) details['Master Plan Zone'] = normalizeZone_(info.zone);
   const updates = rewrite ? Object.assign(identityFields_(info), details) : details;
   if (!Object.keys(updates).length && !removeIds.length) {
     throw new Error('Gemini didn\'t find anything to change. ' + (info.summary ? 'It understood: "' + info.summary + '". ' : '') + 'Try saying it more directly.');
@@ -130,6 +130,26 @@ function fixPlant_(b) {
   } finally {
     lock.releaseLock();
   }
+}
+
+// The garden's fixed choices. New plants and fixes always use exactly these values.
+const ZONES_ = ['Zone 1', 'Zone 2', 'Zone 3', 'Zone 4', 'Zone 5'];
+const CONTAINERS_ = ['Pot', 'Box', 'Big Box (Rectangle)'];
+
+/** "zone 3", "Zone 3 (Office Bistro)", "3" → "Zone 3"; anything else → "". */
+function normalizeZone_(v) {
+  const m = /(?:zone\s*)?\b([1-5])\b/i.exec(String(v || ''));
+  return m ? 'Zone ' + m[1] : '';
+}
+
+/** Maps any description to Pot, Box or Big Box (Rectangle); "" if it can't tell. */
+function normalizeContainer_(v) {
+  const t = String(v || '').toLowerCase();
+  if (!t) return '';
+  if (/big|rect|trough|long|90\s*cm|planter/.test(t)) return CONTAINERS_[2];
+  if (/box|square|crate/.test(t)) return CONTAINERS_[1];
+  if (/\b(pot|pots|bucket|round|urn|tub)\b/.test(t)) return CONTAINERS_[0];
+  return '';
 }
 
 function changeLog_() {
@@ -410,7 +430,7 @@ const PLANT_SCHEMA_ = {
     sunlight: S_('Sunlight needs on a Bangkok rooftop'),
     potting: S_('Container and soil mix'),
     watering: S_('Watering, pruning and placement'),
-    containerFromPhoto: S_('The container visible in the photo, e.g. "Round white pot (about 14 inch)"'),
+    containerFromPhoto: S_('The container in the photo, exactly one of: "Pot", "Box", "Big Box (Rectangle)"'),
     confidence: S_('Exactly one of: high, medium, low'),
     identificationNote: S_('Anything uncertain about the identification'),
     species: {
@@ -450,8 +470,8 @@ const FIX_SCHEMA_ = {
   properties: Object.assign({}, PLANT_SCHEMA_.properties, {
     rewriteIdentity: { type: 'BOOLEAN', description: 'True only if the plant itself is wrong (different plant/species, wrong names, description, scent or care)' },
     qty: S_('New number of plants in the pot or box, only if the gardener asks; else empty'),
-    container: S_('New pot or box description, only if the gardener asks; else empty'),
-    zone: S_('New garden zone, only if the gardener asks; else empty'),
+    container: S_('Only if the gardener asks to change it: exactly one of "Pot", "Box", "Big Box (Rectangle)"; else empty'),
+    zone: S_('Only if the gardener asks to change it: exactly one of "Zone 1", "Zone 2", "Zone 3", "Zone 4", "Zone 5"; else empty'),
     removeThisPlant: { type: 'BOOLEAN', description: 'True if the gardener asks to remove this plant itself' },
     removeCatalogNumbers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Other catalog numbers the gardener explicitly asks to remove' },
     summary: S_('One short sentence: what will change'),
