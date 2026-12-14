@@ -88,15 +88,11 @@ function fixPlant_(b) {
   });
   const rewrite = info.rewriteIdentity === true || info.rewriteIdentity === 'true';
   if (rewrite && (!info.botanicalName || !info.englishName)) throw new Error('Gemini couldn\'t work out the new identity. Try describing it differently.');
-  // Only remove what the gardener actually asked for, whatever Gemini says: other plants need
-  // their number typed; this plant can be removed by "remove this plant" style requests.
-  const asksRemoval = REMOVAL_WORDS_.test(request);
+  // Only remove what the gardener's own words ask for, whatever Gemini says (see removalAllowed_).
   const removeIds = (info.removeCatalogNumbers || []).map(function (x) { return plantIdFrom_(String(x)); })
     .concat(info.removeThisPlant === true || info.removeThisPlant === 'true' ? [plant.id] : [])
-    .filter(function (id, i, a) {
-      if (!id || a.indexOf(id) !== i) return false;
-      return mentionsNumber_(request, id) || (id === plant.id && asksRemoval);
-    }).slice(0, 10);
+    .filter(function (id, i, a) { return id && a.indexOf(id) === i && removalAllowed_(request, id, id === plant.id); })
+    .slice(0, 10);
   const details = {};
   if (info.qty) details['Qty in Container'] = info.qty;
   if (info.container) details['Container Type & Setup'] = info.container;
@@ -168,11 +164,26 @@ function relabelPlantId_(sh, id, tag) {
   }
 }
 
-const REMOVAL_WORDS_ = /\b(remove|removed|delete|deleted|take (it |this )?(out|off|away)|get rid|died|dead|gone|discard|throw (it |this )?(out|away)|no longer)\b/i;
-
-/** True when the request text contains this catalog number on its own (39, #39, 039, No. 39). */
-function mentionsNumber_(text, id) {
-  return new RegExp('(^|[^0-9])0*' + id + '([^0-9]|$)').test(String(text));
+/**
+ * Whether the request itself asks to remove plant `id`. Checked per clause (split at . ; ! ? new
+ * lines, and at commas that start a new phrase), so "this has 3 in this box, delete 39 and 40"
+ * allows 39 and 40 but never plant 3:
+ *  - "remove/delete/take out/get rid of … 39" — the number comes after the removal word;
+ *  - "#39 died / is dead / is gone" — the number comes before the word;
+ *  - the plant being edited can also go by a clause with no numbers at all: "remove this plant", "it died".
+ */
+function removalAllowed_(request, id, isCurrent) {
+  const PREFIX = /\b(remove|delete|take (?:it |this |them )?(?:out|off|away)|get rid of|discard|throw (?:it |this )?(?:out|away))\b/i;
+  const POSTFIX = /\b(died|dead|gone|removed|deleted)\b/i;
+  const num = new RegExp('(^|[^0-9])0*' + id + '([^0-9]|$)');
+  const clauses = String(request).split(/[.;!?\n]|,(?=\s*(?!and\b)[A-Za-z฀-๿])/i);
+  return clauses.some(function (c) {
+    const pre = PREFIX.exec(c);
+    if (pre && num.test(c.slice(pre.index + pre[0].length))) return true;
+    const post = POSTFIX.exec(c);
+    if (post && num.test(c.slice(0, post.index))) return true;
+    return isCurrent && (pre || post) && !/[0-9]/.test(c);
+  });
 }
 
 function pick_(record, prefix) {
