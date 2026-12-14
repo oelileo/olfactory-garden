@@ -65,37 +65,119 @@ function addPlant_(b) {
 }
 
 /**
- * API handler for action "fixPlant": the gardener says what's wrong ("this is a Cape Gardenia,
- * not a Golden Gardenia"), Gemini rewrites the plant's identity, scent and care, and a new
- * species gets its Species row and stories. Catalog ID, qty, container and zone are kept.
- * The old row is copied to the "Change Log" tab first.
+ * API handler for action "fixPlant". The gardener says in plain words what should change, e.g.
+ * "This is a Cape Gardenia, not a Golden Gardenia" or "Remove #39. #38 now has 3 in the box".
+ * Gemini turns that into: a re-identification of this plant (names, species, scent, care — only
+ * when it's actually a different plant), new qty / pot / zone, and catalog numbers to remove.
+ * Removed plants are moved to the "Removed Plants" tab, never deleted, and every change is
+ * written to the "Change Log" tab first.
  */
 function fixPlant_(b) {
   requireEditPin_(b.pin);
   const key = geminiKey_();
   const plant = findPlant_(b.plantId);
-  const correction = clean_(b.correction, 500);
-  if (!correction) throw new Error('Say what should change, e.g. "This is a Cape Gardenia, not a Golden Gardenia".');
+  const request = clean_(b.correction, 500);
+  if (!request) throw new Error('Say what should change, e.g. "This is a Cape Gardenia" or "Remove #39, #38 now has 3 in the box".');
+  const master = sheet_(CFG.MASTER_SHEET);
+  const current = readRowByHeaders_(master, 'Catalog ID', plant.id).record;
   const image = parseImage_(b.dataUrl) || latestPhoto_(plant.id);
 
-  const info = identifyPlant_(key, image, correction, knownBotanicals_(), plant);
-  if (!info.botanicalName || !info.englishName) throw new Error('Gemini couldn\'t work out the correction. Try describing it differently.');
+  const info = identifyPlant_(key, image, request, knownBotanicals_(), {
+    name: plant.name, botanical: plant.botanical, zone: plant.zone,
+    qty: pick_(current, 'Qty'), container: pick_(current, 'Container'),
+  });
+  const rewrite = info.rewriteIdentity === true || info.rewriteIdentity === 'true';
+  if (rewrite && (!info.botanicalName || !info.englishName)) throw new Error('Gemini couldn\'t work out the new identity. Try describing it differently.');
+  // Only remove numbers the gardener actually typed, whatever Gemini says.
+  const removeIds = (info.removeCatalogNumbers || []).map(function (x) { return plantIdFrom_(String(x)); })
+    .filter(function (id, i, a) { return id && a.indexOf(id) === i && mentionsNumber_(request, id); }).slice(0, 10);
+  const details = {};
+  if (info.qty) details['Qty in Container'] = info.qty;
+  if (info.container) details['Container Type & Setup'] = info.container;
+  if (info.zone) details['Master Plan Zone'] = info.zone;
+  const updates = rewrite ? Object.assign(identityFields_(info), details) : details;
+  if (!Object.keys(updates).length && !removeIds.length) {
+    throw new Error('Gemini didn\'t find anything to change. ' + (info.summary ? 'It understood: "' + info.summary + '". ' : '') + 'Try saying it more directly.');
+  }
 
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
     // Make sure the log exists before changing anything, so old details can't be lost.
-    const log = ensureSheet_(SpreadsheetApp.getActive(), 'Change Log', ['Timestamp', 'Plant ID', 'Changed By', 'Request', 'Old Name', 'Old Botanical Name', 'Old Row (all columns)']);
-    const old = updateRowByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', plant.id, identityFields_(info));
-    log.appendRow([new Date(), plant.id, author_(b.author), correction, plant.name, plant.botanical, JSON.stringify(old)]);
-    const sp = ensureSpecies_(info);
-    if (b.dataUrl && parseImage_(b.dataUrl)) {
-      addPhoto_({ plantId: plant.id, type: 'Garden', dataUrl: b.dataUrl, caption: 'Fixed with Gemini', author: b.author });
+    const log = changeLog_();
+    const who = author_(b.author);
+    let sp = { isNew: false, stories: 0 };
+    if (Object.keys(updates).length) {
+      const old = updateRowByHeaders_(master, 'Catalog ID', plant.id, updates);
+      log.appendRow([new Date(), plant.id, who, request, plant.name, plant.botanical, JSON.stringify(old)]);
+      if (rewrite) sp = ensureSpecies_(info);
     }
-    return { plantId: plant.id, name: info.englishName, botanical: info.botanicalName, newSpecies: sp.isNew, stories: sp.stories, confidence: info.confidence };
+    const removed = [];
+    removeIds.forEach(function (id) {
+      const gone = removePlant_(id, request, who, log);
+      if (gone) removed.push(id);
+    });
+    if (b.dataUrl && parseImage_(b.dataUrl) && removed.indexOf(plant.id) === -1) {
+      addPhoto_({ plantId: plant.id, type: 'Garden', dataUrl: b.dataUrl, caption: 'Updated with Gemini', author: b.author });
+    }
+    return {
+      plantId: plant.id, name: rewrite ? info.englishName : plant.name, botanical: rewrite ? info.botanicalName : plant.botanical,
+      reidentified: rewrite, changed: Object.keys(details), removed: removed, newSpecies: sp.isNew, stories: sp.stories,
+      summary: info.summary,
+    };
   } finally {
     lock.releaseLock();
   }
+}
+
+function changeLog_() {
+  return ensureSheet_(SpreadsheetApp.getActive(), 'Change Log',
+    ['Timestamp', 'Plant ID', 'Changed By', 'Request', 'Old Name', 'Old Botanical Name', 'Old Row (all columns)']);
+}
+
+/** Moves a plant's Master Catalogue row to the "Removed Plants" tab. Its notes and photos stay. */
+function removePlant_(id, request, who, log) {
+  const master = sheet_(CFG.MASTER_SHEET);
+  let found;
+  try { found = readRowByHeaders_(master, 'Catalog ID', id); } catch (e) { return false; }
+  const archive = ensureSheet_(SpreadsheetApp.getActive(), 'Removed Plants', ['Removed At', 'Removed By', 'Request'].concat(found.headers));
+  archive.appendRow([new Date(), who, request].concat(found.values));
+  log.appendRow([new Date(), id, who, request, 'REMOVED: ' + (found.record['English Name'] || ''), found.record['Botanical Name'] || '', JSON.stringify(found.record)]);
+  master.deleteRow(found.rowNumber);
+  return true;
+}
+
+/** True when the request text contains this catalog number on its own (39, #39, 039, No. 39). */
+function mentionsNumber_(text, id) {
+  return new RegExp('(^|[^0-9])0*' + id + '([^0-9]|$)').test(String(text));
+}
+
+function pick_(record, prefix) {
+  const k = Object.keys(record).filter(function (h) { return h.indexOf(prefix) === 0; })[0];
+  return k ? record[k] : '';
+}
+
+/** Finds a plant's row: { rowNumber (1-based), headers, values, record (header → value) }. */
+function readRowByHeaders_(sh, marker, plantId) {
+  const values = sh.getDataRange().getDisplayValues();
+  let hr = -1, hc = 0;
+  for (let r = 0; r < values.length && hr < 0; r++) {
+    for (let c = 0; c < values[r].length; c++) {
+      if (String(values[r][c]).trim().indexOf(marker) === 0) { hr = r; hc = c; break; }
+    }
+  }
+  if (hr < 0) throw new Error('Could not find the "' + marker + '" header.');
+  const headers = values[hr].map(function (h) { return String(h).trim(); });
+  let width = headers.length;
+  while (width > 0 && !headers[width - 1]) width--;
+  for (let r = hr + 1; r < values.length; r++) {
+    if (plantIdFrom_(String(values[r][hc]).trim()) === String(plantId)) {
+      const record = {};
+      headers.slice(0, width).forEach(function (h, c) { if (h) record[h] = values[r][c]; });
+      return { rowNumber: r + 1, headers: headers.slice(0, width), values: values[r].slice(0, width), record: record };
+    }
+  }
+  throw new Error('No plant with ID ' + plantId);
 }
 
 /** The Master Catalogue columns Gemini writes (everything except ID, qty, container and zone). */
@@ -210,7 +292,12 @@ function identifyPlant_(key, image, hint, knownBotanicals, current) {
   const prompt = [
     'You catalogue plants for the Oelileo Olfactory Garden, a fragrance garden on a rooftop in Bangkok, Thailand.',
     current
-      ? 'This plant is recorded as "' + current.name + '" (' + current.botanical + '). The gardener says this needs correcting: "' + hint + '". Trust the gardener, and return the corrected record for the plant.'
+      ? ['This plant is recorded as "' + current.name + '" (' + current.botanical + '), zone "' + current.zone + '", ' + (current.qty || '?') + ' in "' + current.container + '".',
+        'The gardener asks: "' + hint + '". Trust the gardener.',
+        'Set rewriteIdentity to true only if they say the plant is a different plant or species, or that its names, description, scent or care are wrong; then fill in the full corrected record. Otherwise set it to false and leave the record fields empty.',
+        'Fill qty, container or zone only if the gardener asks to change them. qty is how many plants share this pot or box, e.g. "3".',
+        'removeCatalogNumbers: only the catalog numbers the gardener explicitly asks to remove or delete; otherwise an empty list.',
+        'summary: one short sentence describing what you will change.'].join('\n')
       : 'Identify the plant in the photo and fill in every field.' + (hint ? ' The gardener says it is: "' + hint + '". Use this unless the photo clearly shows otherwise.' : ''),
     'Write for a perfumer: precise, warm and plain.',
     knownBotanicals.length ? 'If it is the same species as one already in the garden, copy that botanical name exactly: ' + knownBotanicals.join('; ') + '.' : '',
@@ -225,7 +312,7 @@ function identifyPlant_(key, image, hint, knownBotanicals, current) {
   if (image) parts.push({ inline_data: { mime_type: image.mime, data: image.data } });
   const body = {
     contents: [{ parts: parts }],
-    generationConfig: { responseMimeType: 'application/json', responseSchema: PLANT_SCHEMA_, temperature: 0.4 },
+    generationConfig: { responseMimeType: 'application/json', responseSchema: current ? FIX_SCHEMA_ : PLANT_SCHEMA_, temperature: 0.4 },
   };
   const res = geminiGenerate_(key, body);
   const text = (((res.candidates || [])[0] || {}).content || { parts: [] }).parts.map(function (p) { return p.text || ''; }).join('');
@@ -279,6 +366,20 @@ const PLANT_SCHEMA_ = {
     },
   },
   required: ['englishName', 'botanicalName', 'confidence', 'species', 'stories'],
+};
+
+/** For fixes: the full record is optional, plus what to change and what to remove. */
+const FIX_SCHEMA_ = {
+  type: 'OBJECT',
+  properties: Object.assign({}, PLANT_SCHEMA_.properties, {
+    rewriteIdentity: { type: 'BOOLEAN', description: 'True only if the plant itself is wrong (different plant/species, wrong names, description, scent or care)' },
+    qty: S_('New number of plants in the pot or box, only if the gardener asks; else empty'),
+    container: S_('New pot or box description, only if the gardener asks; else empty'),
+    zone: S_('New garden zone, only if the gardener asks; else empty'),
+    removeCatalogNumbers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Catalog numbers the gardener explicitly asks to remove' },
+    summary: S_('One short sentence: what will change'),
+  }),
+  required: ['rewriteIdentity', 'summary'],
 };
 
 /**

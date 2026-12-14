@@ -58,6 +58,8 @@ A number that's already taken is refused, and nothing is written if Gemini can't
 
 At the bottom of any plant page, tap **Fix with Gemini** and say what's wrong (e.g. "This is a Cape Gardenia (Gardenia jasminoides), not a Golden Gardenia"), optionally with a new photo. Gemini rewrites that plant's names, Thai name, pronunciation, botanical name, description, scent and care. The catalog number, quantity, pot and zone are kept. If the corrected species is new to the garden, its Species row, bloom image and stories are added too.
 
+It also handles everyday changes in plain words, e.g. "Remove #39. #38 now has 3 in the box": it updates quantity, pot or zone without rewriting the plant's other details, and removes only plant numbers actually typed in the request. Removed plants are moved to the **Removed Plants** tab (their notes and photos stay), never deleted.
+
 Before anything changes, the old row is copied to the **Change Log** tab, so any fix can be undone by hand. To stop visitors from changing plants, set a PIN with **Olfactory Garden → Set edit PIN**; the app then asks for it. Leaving it empty lets anyone fix plants.
 
 ## Day-to-day

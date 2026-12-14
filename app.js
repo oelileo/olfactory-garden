@@ -67,8 +67,9 @@
     if (action === 'fixPlant') {
       const pl = data.plants.find((x) => x.id === p.plantId);
       if (data.editPin && p.pin !== '1234') throw new Error('That PIN isn\'t right.');
-      pl.name = p.correction.slice(0, 40);
-      return { ok: true, plantId: pl.id, name: pl.name, newSpecies: false, stories: 0 };
+      const removed = (p.correction.match(/#\s*(\d+)/g) || []).map((x) => x.replace(/\D/g, '')).filter((x) => /remove/i.test(p.correction) && x !== pl.id);
+      data.plants = data.plants.filter((x) => !removed.includes(x.id));
+      return { ok: true, plantId: pl.id, name: pl.name, reidentified: false, changed: ['Qty in Container'], removed, newSpecies: false };
     }
     if (action === 'story') data.stories.push({ at, speciesKey: p.speciesKey, title: p.title, region: p.region, text: p.text, source: p.source, author: p.author });
     return { ok: true, at };
@@ -435,8 +436,8 @@
   function openFix(p) {
     const d = dialog(
       '<form class="sheet" method="dialog"><header><h2>Fix with Gemini</h2><button type="button" class="iconbtn" data-close>Cancel</button></header>' +
-      '<p class="faint">Say what\'s wrong and Gemini updates this plant\'s names, Thai name, botanical name, description, scent and care. If it\'s a species the garden doesn\'t have yet, it also adds its scent details and stories. The number, pot and zone stay the same, and the old details are kept in the Change Log tab.</p>' +
-      '<label class="field">What should change?<textarea id="correction" required maxlength="500" placeholder="e.g. This is a Cape Gardenia (Gardenia jasminoides), not a Golden Gardenia"></textarea></label>' +
+      '<p class="faint">Say in your own words what should change. Gemini can re-identify this plant (names, Thai name, species, scent and care, plus new species details and stories), change how many are in the pot, the pot or the zone, and remove plant numbers you name. Removed plants move to the Removed Plants tab and every change is kept in the Change Log, so nothing is lost.</p>' +
+      '<label class="field">What should change?<textarea id="correction" required maxlength="500" placeholder="e.g. This is a Cape Gardenia, not a Golden Gardenia.&#10;or: Remove #39. #38 now has 3 in the box."></textarea></label>' +
       '<label class="field">New photo (optional)<input id="file" type="file" accept="image/*"></label><img class="preview hidden" id="pv" alt="">' +
       (data.editPin ? '<label class="field">Edit PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" required></label>' : '') +
       authorPicker() +
@@ -455,7 +456,7 @@
       store.set(STORE.author, author);
       err.textContent = ''; btn.disabled = true; progress.classList.remove('hidden');
       const started = Date.now();
-      const tick = () => { progress.textContent = 'Gemini is updating the plant… ' + Math.round((Date.now() - started) / 1000) + 's'; };
+      const tick = () => { progress.textContent = 'Gemini is working on it… ' + Math.round((Date.now() - started) / 1000) + 's'; };
       tick(); const timer = setInterval(tick, 1000);
       try {
         const res = await apiPost('fixPlant', {
@@ -464,7 +465,13 @@
         });
         clearInterval(timer); d.close();
         await load(true);
-        toast('Updated No. ' + pad(res.plantId) + ': ' + res.name + (res.newSpecies ? ', with new species details' : '') + '. Check the details.');
+        const done = [];
+        if (res.reidentified) done.push('No. ' + pad(res.plantId) + ' is now ' + res.name + (res.newSpecies ? ' (new species details added)' : ''));
+        const label = (c) => /^Qty/.test(c) ? 'quantity' : /^Container/.test(c) ? 'pot' : /^Master/.test(c) ? 'zone' : c;
+        if ((res.changed || []).length) done.push('No. ' + pad(res.plantId) + ': ' + res.changed.map(label).join(' and ') + ' updated');
+        if ((res.removed || []).length) done.push('Removed ' + res.removed.map((x) => 'No. ' + pad(x)).join(', '));
+        if ((res.removed || []).includes(String(p.id))) location.hash = '#/';
+        toast((done.join('. ') || 'Done') + '.');
       } catch (e2) {
         clearInterval(timer); progress.classList.add('hidden'); err.textContent = e2.message; btn.disabled = false;
       }
