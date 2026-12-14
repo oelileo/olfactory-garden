@@ -47,8 +47,9 @@ After later script edits, go to *Deploy → Manage deployments → Edit → Vers
 In the app, tap **+ Add a plant**, take a photo, check the catalog number (the next free one is filled in), pick the zone and tap **Identify & add**. Gemini identifies the plant and the script writes:
 
 - a **Master Catalogue** row (names, botanical name, visual ID, scent, care; the pot is described from the photo unless you type it),
-- a **Species** row and 2–3 **Stories** if the species is new (Added By holds each story's source link),
-- the photo, as the plant's garden photo.
+- a **Species** row and 2–3 **Stories** if the species is new (Added By holds each story's source link).
+
+The photo is only used to identify the plant and isn't saved to it; add photos afterwards with **Add photo**.
 
 A number that's already taken is refused, and nothing is written if Gemini can't identify the plant. AI-written details should be checked in the sheet.
 

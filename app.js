@@ -63,7 +63,6 @@
       const id = String(Number(p.catalogId));
       if (data.plants.some((x) => x.id === id)) throw new Error('No. ' + id + ' is already used. Pick another number.');
       data.plants.push({ id, catalogId: id, name: p.hint || 'Demo plant', thaiName: '', phonetic: '', botanical: 'Demoia testii', zone: p.zone, visualId: '', scentProfile: 'Demo scent', speciesKey: 'Demoia testii' });
-      data.photos.push({ at, plantId: id, type: 'Garden', caption: 'Added with Gemini', author: p.author, url: p.dataUrl });
       return { ok: true, plantId: id, name: p.hint || 'Demo plant', newSpecies: true, stories: 0, confidence: 'high' };
     }
     if (action === 'fixPlant') {
@@ -534,7 +533,7 @@
 
   function renderAdd() {
     app.innerHTML = topbar('<a class="iconbtn" href="#/">All plants</a>') +
-      '<section class="hero-title"><h1>Add a plant</h1><p class="muted">Take a photo and give it a number. Gemini identifies it and fills in its names, scent, care, species details and stories.</p></section>' +
+      '<section class="hero-title"><h1>Add a plant</h1><p class="muted">Take a photo and give it a number. Gemini identifies it and fills in its names, scent, care, species details and stories. The photo is only used to identify the plant; add photos to it afterwards with “Add photo”.</p></section>' +
       '<form class="card add-form" id="addForm">' +
       '<label class="field">Photo<input id="file" type="file" accept="image/*" required></label><img class="preview hidden" id="pv" alt="">' +
       '<label class="field">Catalog number<input id="catId" inputmode="numeric" required value="' + nextFreeId() + '"></label>' +

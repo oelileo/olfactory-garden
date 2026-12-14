@@ -1,7 +1,7 @@
 /**
  * "Add a plant" from the garden app: take a photo, enter the catalog number, and Gemini
  * identifies the plant and fills in the Master Catalogue row, the Species row (if the
- * species is new) and 2–3 stories. The photo is saved as the plant's garden photo.
+ * species is new) and 2–3 stories. The photo is only used for identifying; it isn't saved.
  *
  * Needs a Gemini API key from aistudio.google.com: Olfactory Garden → Set Gemini API key.
  * The model is picked automatically (newest stable everyday model, e.g. Flash or Hydrogen) and remembered.
@@ -54,7 +54,7 @@ function addPlant_(b) {
     row['Master Plan Zone'] = normalizeZone_(b.zone);
     appendByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', row);
     const sp = ensureSpecies_(info);
-    addPhoto_({ plantId: id, type: 'Garden', dataUrl: b.dataUrl, caption: 'Added with Gemini', author: b.author });
+    // The photo is only used to identify the plant; it isn't saved to the plant (add photos later with "Add photo").
     return {
       plantId: id, name: info.englishName, botanical: info.botanicalName, newSpecies: sp.isNew,
       stories: sp.stories, confidence: info.confidence, note: info.identificationNote,
