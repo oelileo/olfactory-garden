@@ -442,7 +442,7 @@
       '<form class="sheet" method="dialog"><header><h2>Fix with Gemini</h2><button type="button" class="iconbtn" data-close>Cancel</button></header>' +
       '<p class="faint">Say in your own words what should change. Gemini can re-identify this plant (names, Thai name, species, scent and care, plus new species details and stories), change how many are in the pot, the pot or the zone, remove this plant\'s photos, and remove plant numbers you name. Removed plants move to the Removed Plants tab and every change is kept in the Change Log, so nothing is lost.</p>' +
       '<label class="field">What should change?<textarea id="correction" required maxlength="500" placeholder="e.g. This is a Cape Gardenia, not a Golden Gardenia.&#10;or: Remove #39. #38 now has 3 in the box."></textarea></label>' +
-      '<label class="field">New photo (optional)<input id="file" type="file" accept="image/*"></label><img class="preview hidden" id="pv" alt="">' +
+      '<label class="field">Photo to help Gemini (optional, not saved to the plant)<input id="file" type="file" accept="image/*"></label><img class="preview hidden" id="pv" alt="">' +
       (data.editPin ? '<label class="field">Edit PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" required></label>' : '') +
       authorPicker() +
       '<p class="error"></p><p class="faint hidden" id="progress"></p><button class="btn primary" id="save">Fix this plant</button></form>');

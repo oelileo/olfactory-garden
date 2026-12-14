@@ -125,9 +125,7 @@ function fixPlant_(b) {
       const gone = removePlant_(id, request, who, log);
       if (gone) removed.push(id);
     });
-    if (b.dataUrl && parseImage_(b.dataUrl) && removed.indexOf(plant.id) === -1) {
-      addPhoto_({ plantId: plant.id, type: 'Garden', dataUrl: b.dataUrl, caption: 'Updated with Gemini', author: b.author });
-    }
+    // A photo sent with a fix only helps Gemini; it isn't saved to the plant (use "Add photo" for that).
     return {
       plantId: plant.id, name: rewrite ? info.englishName : plant.name, botanical: rewrite ? info.botanicalName : plant.botanical,
       reidentified: rewrite, changed: Object.keys(details), removed: removed, photosRemoved: photosRemoved, newSpecies: sp.isNew, stories: sp.stories,
