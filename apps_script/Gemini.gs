@@ -281,50 +281,73 @@ const PLANT_SCHEMA_ = {
   required: ['englishName', 'botanicalName', 'confidence', 'species', 'stories'],
 };
 
-/** Calls generateContent, re-picking the model once if the remembered one has been retired. */
+/**
+ * Calls generateContent. Starts with the remembered model; if Google refuses it (retired, or no
+ * free allowance / quota used up), tries the next-best models and remembers the first that works.
+ */
 function geminiGenerate_(key, body) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const model = geminiModel_(key);
+  const props = PropertiesService.getScriptProperties();
+  const saved = props.getProperty('GEMINI_MODEL');
+  const ranked = rankedModels_(key);
+  const candidates = (saved ? [saved] : []).concat(ranked.filter(function (m) { return m !== saved; })).slice(0, 5);
+  const failures = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
     const res = UrlFetchApp.fetch(GEMINI_API + 'models/' + model + ':generateContent', {
       method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
       payload: JSON.stringify(body), muteHttpExceptions: true,
     });
     const code = res.getResponseCode();
-    if (code === 200) return JSON.parse(res.getContentText());
-    if (code === 404 && attempt === 0) { PropertiesService.getScriptProperties().deleteProperty('GEMINI_MODEL'); continue; }
-    if (code === 429) throw new Error('Gemini\'s free limit is used up for now. Try again in a little while.');
-    let msg = 'Gemini error ' + code;
-    try { msg += ': ' + JSON.parse(res.getContentText()).error.message; } catch (e) { /* keep code only */ }
-    throw new Error(msg);
+    if (code === 200) {
+      if (model !== saved) props.setProperty('GEMINI_MODEL', model);
+      return JSON.parse(res.getContentText());
+    }
+    const reason = googleMessage_(res);
+    console.warn('Gemini ' + model + ' → ' + code + ': ' + reason);
+    failures.push(model + ' (' + code + ': ' + reason.slice(0, 160) + ')');
+    // Try another model when this one is gone, over quota, or not allowed on this key's plan.
+    if (code === 404 || code === 429 || code === 403) continue;
+    throw new Error('Gemini error ' + code + ': ' + reason);
   }
-  throw new Error('Gemini could not be reached.');
+  throw new Error('Gemini refused every model tried. Google said: ' + failures.join(' · ') +
+    '. If this says quota or limit, check aistudio.google.com/rate-limit or try again later.');
 }
 
-/** The remembered model, or the newest stable Gemini "flash" model this key can use. */
+function googleMessage_(res) {
+  try { return JSON.parse(res.getContentText()).error.message || ''; } catch (e) { return res.getContentText().slice(0, 200); }
+}
+
+/** The remembered model, or the best-ranked one this key can use (shown when the key is set). */
 function geminiModel_(key) {
-  const props = PropertiesService.getScriptProperties();
-  const saved = props.getProperty('GEMINI_MODEL');
+  const saved = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL');
   if (saved) return saved;
+  const best = rankedModels_(key)[0];
+  PropertiesService.getScriptProperties().setProperty('GEMINI_MODEL', best);
+  return best;
+}
+
+/**
+ * Gemini models this key can use, best first. Names change over time (gemini-2.5-flash,
+ * gemini-4-hydrogen…), so rank instead of matching one name: the fast everyday tier before
+ * lite and pro/ultra (pro rarely has a free allowance), then newest version, Flash before other names,
+ * stable before preview; image, audio, live and embedding models are skipped.
+ */
+function rankedModels_(key) {
   const res = UrlFetchApp.fetch(GEMINI_API + 'models?pageSize=200', { headers: { 'x-goog-api-key': key }, muteHttpExceptions: true });
-  if (res.getResponseCode() !== 200) {
-    let msg = 'Could not list Gemini models (' + res.getResponseCode() + ')';
-    try { msg += ': ' + JSON.parse(res.getContentText()).error.message; } catch (e) { /* keep code only */ }
-    throw new Error(msg);
-  }
-  // Model names change over time (e.g. gemini-2.5-flash, gemini-4-hydrogen), so rank what the key
-  // can use instead of matching one name: newest version first, preferring the fast everyday tier
-  // over pro/ultra and stable over preview; skip image, audio, live and embedding models.
+  if (res.getResponseCode() !== 200) throw new Error('Could not list Gemini models (' + res.getResponseCode() + '): ' + googleMessage_(res));
   const models = (JSON.parse(res.getContentText()).models || [])
     .filter(function (m) { return (m.supportedGenerationMethods || []).indexOf('generateContent') !== -1; })
     .map(function (m) { return m.name.replace(/^models\//, ''); })
     .filter(function (n) { return /^gemini-\d/.test(n) && !/image|tts|live|audio|embed|exp|robotics|computer-use|nano/.test(n); });
   const version = function (n) { return parseFloat((/^gemini-([\d.]+)/.exec(n) || [0, 0])[1]); };
   const tier = function (n) { return /pro|ultra|deep-think/.test(n) ? 0 : /lite/.test(n) ? 1 : 2; };
+  const flash = function (n) { return /flash/.test(n) ? 1 : 0; };
   const stable = function (n) { return /preview/.test(n) ? 0 : 1; };
-  models.sort(function (a, b) { return version(b) - version(a) || tier(b) - tier(a) || stable(b) - stable(a) || a.length - b.length; });
+  models.sort(function (a, b) {
+    return tier(b) - tier(a) || version(b) - version(a) || flash(b) - flash(a) || stable(b) - stable(a) || a.length - b.length;
+  });
   if (!models.length) throw new Error('No suitable Gemini model is available for this key.');
-  props.setProperty('GEMINI_MODEL', models[0]);
-  return models[0];
+  return models;
 }
 
 /** Trims every string and stops AI text from being read as a spreadsheet formula. */
