@@ -195,7 +195,7 @@
 
     app.innerHTML =
       topbar('<a class="iconbtn" href="#/labels">QR labels</a>') +
-      '<section class="hero-title"><h1>What\'s in the air</h1><p class="muted">' + data.plants.length + ' plants · ' + data.journal.length + ' scent note' + (data.journal.length === 1 ? '' : 's') + '</p><a class="btn add-btn" href="#/add">+ Add a plant</a></section>' +
+      '<section class="hero-title"><div class="title-row"><h1>What\'s in the air</h1><a class="iconbtn add-btn" href="#/add">+ Add plant</a></div><p class="muted">' + data.plants.length + ' plants · ' + data.journal.length + ' scent note' + (data.journal.length === 1 ? '' : 's') + '</p></section>' +
       (nowCards ? '<div class="section-label">Smelling now · last ' + RECENT_DAYS + ' days</div><div class="now-strip">' + nowCards + '</div>' : '') +
       '<input class="search" id="q" type="search" placeholder="Search name, Thai name, scent…" value="' + esc(homeFilter.q) + '">' +
       '<div class="chips" role="group" aria-label="Zone">' +
