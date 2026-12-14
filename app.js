@@ -274,6 +274,9 @@
     app.innerHTML =
       topbar('<a class="iconbtn" href="#/">All plants</a>') +
       '<div class="plant-hero">' + (shot ? shot.html : heroEmpty) +
+      // Show the other picture as a small tappable inset, so the Wikipedia / bloom image is visible too.
+      (gardenShot && bloomShot ? '<button class="hero-inset" data-hero="' + (mode === 'garden' ? 'bloom' : 'garden') + '" aria-label="Show ' + (mode === 'garden' ? refLabel : 'in our garden') + '">' +
+        (mode === 'garden' ? bloomShot.html : gardenShot.html) + '<span>' + (mode === 'garden' ? refLabel : 'Our garden') + '</span></button>' : '') +
       '<div class="hero-toggle" role="group" aria-label="Image"><button data-hero="garden" aria-pressed="' + (mode === 'garden') + '">In our garden</button><button data-hero="bloom" aria-pressed="' + (mode === 'bloom') + '">' + refLabel + '</button></div>' +
       (shot && shot.credit ? '<div class="hero-credit">' + esc(shot.credit) + '</div>' : '') + '</div>' +
 
@@ -438,7 +441,7 @@
   function openFix(p) {
     const d = dialog(
       '<form class="sheet" method="dialog"><header><h2>Fix with Gemini</h2><button type="button" class="iconbtn" data-close>Cancel</button></header>' +
-      '<p class="faint">Say in your own words what should change. Gemini can re-identify this plant (names, Thai name, species, scent and care, plus new species details and stories), change how many are in the pot, the pot or the zone, and remove plant numbers you name. Removed plants move to the Removed Plants tab and every change is kept in the Change Log, so nothing is lost.</p>' +
+      '<p class="faint">Say in your own words what should change. Gemini can re-identify this plant (names, Thai name, species, scent and care, plus new species details and stories), change how many are in the pot, the pot or the zone, remove this plant\'s photos, and remove plant numbers you name. Removed plants move to the Removed Plants tab and every change is kept in the Change Log, so nothing is lost.</p>' +
       '<label class="field">What should change?<textarea id="correction" required maxlength="500" placeholder="e.g. This is a Cape Gardenia, not a Golden Gardenia.&#10;or: Remove #39. #38 now has 3 in the box."></textarea></label>' +
       '<label class="field">New photo (optional)<input id="file" type="file" accept="image/*"></label><img class="preview hidden" id="pv" alt="">' +
       (data.editPin ? '<label class="field">Edit PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" required></label>' : '') +
@@ -471,6 +474,7 @@
         if (res.reidentified) done.push('No. ' + pad(res.plantId) + ' is now ' + res.name + (res.newSpecies ? ' (new species details added)' : ''));
         const label = (c) => /^Qty/.test(c) ? 'quantity' : /^Container/.test(c) ? 'pot' : /^Master/.test(c) ? 'zone' : c;
         if ((res.changed || []).length) done.push('No. ' + pad(res.plantId) + ': ' + res.changed.map(label).join(' and ') + ' updated');
+        if (res.photosRemoved) done.push('Removed ' + res.photosRemoved + ' photo' + (res.photosRemoved === 1 ? '' : 's') + ' from No. ' + pad(res.plantId));
         if ((res.removed || []).length) done.push('Removed ' + res.removed.map((x) => 'No. ' + pad(x)).join(', '));
         if ((res.removed || []).includes(String(p.id))) location.hash = '#/';
         toast((done.join('. ') || 'Done') + '.');

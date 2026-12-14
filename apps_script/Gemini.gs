@@ -93,12 +93,13 @@ function fixPlant_(b) {
     .concat(info.removeThisPlant === true || info.removeThisPlant === 'true' ? [plant.id] : [])
     .filter(function (id, i, a) { return id && a.indexOf(id) === i && removalAllowed_(request, id, id === plant.id); })
     .slice(0, 10);
+  const removePhotos = (info.removePhotos === true || info.removePhotos === 'true') && asksPhotoRemoval_(request);
   const details = {};
   if (info.qty) details['Qty in Container'] = info.qty;
   if (normalizeContainer_(info.container)) details['Container Type & Setup'] = normalizeContainer_(info.container);
   if (normalizeZone_(info.zone)) details['Master Plan Zone'] = normalizeZone_(info.zone);
   const updates = rewrite ? Object.assign(identityFields_(info), details) : details;
-  if (!Object.keys(updates).length && !removeIds.length) {
+  if (!Object.keys(updates).length && !removeIds.length && !removePhotos) {
     throw new Error('Gemini didn\'t find anything to change. ' + (info.summary ? 'It understood: "' + info.summary + '". ' : '') + 'Try saying it more directly.');
   }
 
@@ -114,6 +115,11 @@ function fixPlant_(b) {
       log.appendRow([new Date(), plant.id, who, request, plant.name, plant.botanical, JSON.stringify(old)]);
       if (rewrite) sp = ensureSpecies_(info);
     }
+    let photosRemoved = 0;
+    if (removePhotos) {
+      photosRemoved = relabelPlantId_(sheet_(CFG.PHOTOS_SHEET), plant.id, plant.id + ' (photo removed ' + today_() + ')');
+      if (photosRemoved) log.appendRow([new Date(), plant.id, who, request, 'PHOTOS REMOVED: ' + photosRemoved, plant.botanical, '']);
+    }
     const removed = [];
     removeIds.forEach(function (id) {
       const gone = removePlant_(id, request, who, log);
@@ -124,7 +130,7 @@ function fixPlant_(b) {
     }
     return {
       plantId: plant.id, name: rewrite ? info.englishName : plant.name, botanical: rewrite ? info.botanicalName : plant.botanical,
-      reidentified: rewrite, changed: Object.keys(details), removed: removed, newSpecies: sp.isNew, stories: sp.stories,
+      reidentified: rewrite, changed: Object.keys(details), removed: removed, photosRemoved: photosRemoved, newSpecies: sp.isNew, stories: sp.stories,
       summary: info.summary,
     };
   } finally {
@@ -170,18 +176,32 @@ function removePlant_(id, request, who, log) {
   archive.appendRow([new Date(), who, request].concat(found.values));
   log.appendRow([new Date(), id, who, request, 'REMOVED: ' + (found.record['English Name'] || ''), found.record['Botanical Name'] || '', JSON.stringify(found.record)]);
   master.deleteRow(found.rowNumber);
-  const tag = id + ' (removed ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd') + ')';
+  const tag = id + ' (removed ' + today_() + ')';
   [CFG.JOURNAL_SHEET, CFG.PHOTOS_SHEET].forEach(function (name) { relabelPlantId_(sheet_(name), id, tag); });
   return true;
 }
 
+/** Re-tags rows of `id` so the app stops showing them (rows and Drive files are kept). Returns how many. */
 function relabelPlantId_(sh, id, tag) {
   const values = sh.getDataRange().getValues();
   const col = values[0].map(function (h) { return String(h).trim(); }).indexOf('Plant ID');
-  if (col < 0) return;
+  if (col < 0) return 0;
+  let n = 0;
   for (let r = 1; r < values.length; r++) {
-    if (String(values[r][col]).trim() === String(id)) sh.getRange(r + 1, col + 1).setValue(tag);
+    if (String(values[r][col]).trim() === String(id)) { sh.getRange(r + 1, col + 1).setValue(tag); n++; }
   }
+  return n;
+}
+
+function today_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+
+const PHOTO_WORDS_ = /\b(photos?|pictures?|pics?|images?|snaps?)\b/i;
+
+/** True when one clause has both a removal word and a photo word: "remove the photos", "delete this picture". */
+function asksPhotoRemoval_(request) {
+  return String(request).split(/[.;!?\n]|,(?=\s*(?!and\b)[A-Za-z\u0E00-\u0E7F])/i).some(function (c) {
+    return PHOTO_WORDS_.test(c) && !!(findRemovalWord_(c, PREFIX_WORDS_) || findRemovalWord_(c, POSTFIX_WORDS_));
+  });
 }
 
 /**
@@ -200,7 +220,7 @@ function removalAllowed_(request, id, isCurrent) {
     if (pre && num.test(c.slice(pre.end))) return true;
     const post = findRemovalWord_(c, POSTFIX_WORDS_);
     if (post && num.test(c.slice(0, post.start))) return true;
-    return isCurrent && !!(pre || post) && !/[0-9]/.test(c);
+    return isCurrent && !!(pre || post) && !/[0-9]/.test(c) && !PHOTO_WORDS_.test(c);
   });
 }
 
@@ -391,7 +411,8 @@ function identifyPlant_(key, image, hint, knownBotanicals, current) {
         'The gardener asks: "' + hint + '". Trust the gardener.',
         'Set rewriteIdentity to true only if they say the plant is a different plant or species, or that its names, description, scent or care are wrong; then fill in the full corrected record. Otherwise set it to false and leave the record fields empty.',
         'Fill qty, container or zone only if the gardener asks to change them. qty is how many plants share this pot or box, e.g. "3".',
-        'removeThisPlant: true if the gardener asks to remove or delete this plant itself (e.g. "remove this plant", "it died"); otherwise false.',
+        'removeThisPlant: true if the gardener asks to remove or delete this plant itself (e.g. "remove this plant", "it died"); otherwise false. Removing photos is NOT removing the plant.',
+        'removePhotos: true if the gardener asks to remove or delete this plant\'s photo(s) or picture(s); otherwise false.',
         'removeCatalogNumbers: other catalog numbers the gardener explicitly asks to remove; otherwise an empty list.',
         'summary: one short sentence describing what you will change.'].join('\n')
       : 'Identify the plant in the photo and fill in every field.' + (hint ? ' The gardener says it is: "' + hint + '". Use this unless the photo clearly shows otherwise.' : ''),
@@ -473,6 +494,7 @@ const FIX_SCHEMA_ = {
     container: S_('Only if the gardener asks to change it: exactly one of "Pot", "Box", "Big Box (Rectangle)"; else empty'),
     zone: S_('Only if the gardener asks to change it: exactly one of "Zone 1", "Zone 2", "Zone 3", "Zone 4", "Zone 5"; else empty'),
     removeThisPlant: { type: 'BOOLEAN', description: 'True if the gardener asks to remove this plant itself' },
+    removePhotos: { type: 'BOOLEAN', description: 'True if the gardener asks to remove or delete this plant\'s photos' },
     removeCatalogNumbers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Other catalog numbers the gardener explicitly asks to remove' },
     summary: S_('One short sentence: what will change'),
   }),
