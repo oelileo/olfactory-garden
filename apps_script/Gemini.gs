@@ -83,14 +83,20 @@ function fixPlant_(b) {
   const image = parseImage_(b.dataUrl) || latestPhoto_(plant.id);
 
   const info = identifyPlant_(key, image, request, knownBotanicals_(), {
-    name: plant.name, botanical: plant.botanical, zone: plant.zone,
+    id: plant.id, name: plant.name, botanical: plant.botanical, zone: plant.zone,
     qty: pick_(current, 'Qty'), container: pick_(current, 'Container'),
   });
   const rewrite = info.rewriteIdentity === true || info.rewriteIdentity === 'true';
   if (rewrite && (!info.botanicalName || !info.englishName)) throw new Error('Gemini couldn\'t work out the new identity. Try describing it differently.');
-  // Only remove numbers the gardener actually typed, whatever Gemini says.
+  // Only remove what the gardener actually asked for, whatever Gemini says: other plants need
+  // their number typed; this plant can be removed by "remove this plant" style requests.
+  const asksRemoval = REMOVAL_WORDS_.test(request);
   const removeIds = (info.removeCatalogNumbers || []).map(function (x) { return plantIdFrom_(String(x)); })
-    .filter(function (id, i, a) { return id && a.indexOf(id) === i && mentionsNumber_(request, id); }).slice(0, 10);
+    .concat(info.removeThisPlant === true || info.removeThisPlant === 'true' ? [plant.id] : [])
+    .filter(function (id, i, a) {
+      if (!id || a.indexOf(id) !== i) return false;
+      return mentionsNumber_(request, id) || (id === plant.id && asksRemoval);
+    }).slice(0, 10);
   const details = {};
   if (info.qty) details['Qty in Container'] = info.qty;
   if (info.container) details['Container Type & Setup'] = info.container;
@@ -161,6 +167,8 @@ function relabelPlantId_(sh, id, tag) {
     if (String(values[r][col]).trim() === String(id)) sh.getRange(r + 1, col + 1).setValue(tag);
   }
 }
+
+const REMOVAL_WORDS_ = /\b(remove|removed|delete|deleted|take (it |this )?(out|off|away)|get rid|died|dead|gone|discard|throw (it |this )?(out|away)|no longer)\b/i;
 
 /** True when the request text contains this catalog number on its own (39, #39, 039, No. 39). */
 function mentionsNumber_(text, id) {
@@ -307,11 +315,12 @@ function identifyPlant_(key, image, hint, knownBotanicals, current) {
   const prompt = [
     'You catalogue plants for the Oelileo Olfactory Garden, a fragrance garden on a rooftop in Bangkok, Thailand.',
     current
-      ? ['This plant is recorded as "' + current.name + '" (' + current.botanical + '), zone "' + current.zone + '", ' + (current.qty || '?') + ' in "' + current.container + '".',
+      ? ['This is plant No. ' + current.id + ', recorded as "' + current.name + '" (' + current.botanical + '), zone "' + current.zone + '", ' + (current.qty || '?') + ' in "' + current.container + '".',
         'The gardener asks: "' + hint + '". Trust the gardener.',
         'Set rewriteIdentity to true only if they say the plant is a different plant or species, or that its names, description, scent or care are wrong; then fill in the full corrected record. Otherwise set it to false and leave the record fields empty.',
         'Fill qty, container or zone only if the gardener asks to change them. qty is how many plants share this pot or box, e.g. "3".',
-        'removeCatalogNumbers: only the catalog numbers the gardener explicitly asks to remove or delete; otherwise an empty list.',
+        'removeThisPlant: true if the gardener asks to remove or delete this plant itself (e.g. "remove this plant", "it died"); otherwise false.',
+        'removeCatalogNumbers: other catalog numbers the gardener explicitly asks to remove; otherwise an empty list.',
         'summary: one short sentence describing what you will change.'].join('\n')
       : 'Identify the plant in the photo and fill in every field.' + (hint ? ' The gardener says it is: "' + hint + '". Use this unless the photo clearly shows otherwise.' : ''),
     'Write for a perfumer: precise, warm and plain.',
@@ -391,7 +400,8 @@ const FIX_SCHEMA_ = {
     qty: S_('New number of plants in the pot or box, only if the gardener asks; else empty'),
     container: S_('New pot or box description, only if the gardener asks; else empty'),
     zone: S_('New garden zone, only if the gardener asks; else empty'),
-    removeCatalogNumbers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Catalog numbers the gardener explicitly asks to remove' },
+    removeThisPlant: { type: 'BOOLEAN', description: 'True if the gardener asks to remove this plant itself' },
+    removeCatalogNumbers: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Other catalog numbers the gardener explicitly asks to remove' },
     summary: S_('One short sentence: what will change'),
   }),
   required: ['rewriteIdentity', 'summary'],
