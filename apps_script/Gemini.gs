@@ -173,17 +173,58 @@ function relabelPlantId_(sh, id, tag) {
  *  - the plant being edited can also go by a clause with no numbers at all: "remove this plant", "it died".
  */
 function removalAllowed_(request, id, isCurrent) {
-  const PREFIX = /\b(remove|delete|take (?:it |this |them )?(?:out|off|away)|get rid of|discard|throw (?:it |this )?(?:out|away))\b/i;
-  const POSTFIX = /\b(died|dead|gone|removed|deleted)\b/i;
   const num = new RegExp('(^|[^0-9])0*' + id + '([^0-9]|$)');
   const clauses = String(request).split(/[.;!?\n]|,(?=\s*(?!and\b)[A-Za-z฀-๿])/i);
   return clauses.some(function (c) {
-    const pre = PREFIX.exec(c);
-    if (pre && num.test(c.slice(pre.index + pre[0].length))) return true;
-    const post = POSTFIX.exec(c);
-    if (post && num.test(c.slice(0, post.index))) return true;
-    return isCurrent && (pre || post) && !/[0-9]/.test(c);
+    const pre = findRemovalWord_(c, PREFIX_WORDS_);
+    if (pre && num.test(c.slice(pre.end))) return true;
+    const post = findRemovalWord_(c, POSTFIX_WORDS_);
+    if (post && num.test(c.slice(0, post.start))) return true;
+    return isCurrent && !!(pre || post) && !/[0-9]/.test(c);
   });
+}
+
+// Removal words, matched with one typo allowed (delte, remvoe…) for words of 5+ letters.
+const PREFIX_WORDS_ = ['remove', 'delete', 'discard', 'take out', 'take it out', 'take this out', 'take away',
+  'get rid of', 'throw out', 'throw away'];
+const POSTFIX_WORDS_ = ['died', 'dead', 'gone', 'removed', 'deleted'];
+// Real words one letter away from a removal word: never treat these as typos.
+const NOT_REMOVAL_ = ['remote', 'remotes', 'demote', 'demoted', 'deplete', 'depleted', 'discord', 'decree', 'relate', 'related', 'remover', 'devoted', 'denoted', 'reloved'];
+
+/** Finds the first removal word in a clause; returns { start, end } character positions, or null. */
+function findRemovalWord_(clause, words) {
+  const tokens = [];
+  const re = /[A-Za-z]+/g;
+  let m;
+  while ((m = re.exec(clause))) tokens.push({ w: m[0].toLowerCase(), start: m.index, end: m.index + m[0].length });
+  for (let i = 0; i < tokens.length; i++) {
+    for (let k = 0; k < words.length; k++) {
+      const parts = words[k].split(' ');
+      if (i + parts.length > tokens.length) continue;
+      const ok = parts.every(function (p, j) {
+        const t = tokens[i + j].w;
+        return t === p || (p.length >= 5 && NOT_REMOVAL_.indexOf(t) === -1 &&
+          Math.abs(t.length - p.length) <= 1 && typoDistance_(t, p) <= 1);
+      });
+      if (ok) return { start: tokens[i].start, end: tokens[i + parts.length - 1].end };
+    }
+  }
+  return null;
+}
+
+/** Edit distance where a swap of two neighbouring letters counts as one typo. */
+function typoDistance_(a, b) {
+  const d = [];
+  for (let i = 0; i <= a.length; i++) { d[i] = [i]; }
+  for (let j = 0; j <= b.length; j++) { d[0][j] = j; }
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
 }
 
 function pick_(record, prefix) {
@@ -430,11 +471,17 @@ function geminiGenerate_(key, body) {
   const failures = [];
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
-    const res = UrlFetchApp.fetch(GEMINI_API + 'models/' + model + ':generateContent', {
-      method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
-      payload: JSON.stringify(body), muteHttpExceptions: true,
-    });
-    const code = res.getResponseCode();
+    let res, code;
+    // Google answers 500/503 when a model is briefly overloaded: wait and retry, then move on.
+    for (let tryNo = 0; tryNo < 3; tryNo++) {
+      if (tryNo) Utilities.sleep(tryNo * 3000);
+      res = UrlFetchApp.fetch(GEMINI_API + 'models/' + model + ':generateContent', {
+        method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
+        payload: JSON.stringify(body), muteHttpExceptions: true,
+      });
+      code = res.getResponseCode();
+      if (code !== 500 && code !== 503) break;
+    }
     if (code === 200) {
       if (model !== saved) props.setProperty('GEMINI_MODEL', model);
       return JSON.parse(res.getContentText());
@@ -442,12 +489,11 @@ function geminiGenerate_(key, body) {
     const reason = googleMessage_(res);
     console.warn('Gemini ' + model + ' → ' + code + ': ' + reason);
     failures.push(model + ' (' + code + ': ' + reason.slice(0, 160) + ')');
-    // Try another model when this one is gone, over quota, or not allowed on this key's plan.
-    if (code === 404 || code === 429 || code === 403) continue;
+    // Try another model when this one is gone, overloaded, over quota, or not on this key's plan.
+    if (code === 404 || code === 429 || code === 403 || code === 500 || code === 503) continue;
     throw new Error('Gemini error ' + code + ': ' + reason);
   }
-  throw new Error('Gemini refused every model tried. Google said: ' + failures.join(' · ') +
-    '. If this says quota or limit, check aistudio.google.com/rate-limit or try again later.');
+  throw new Error('Gemini is busy or refused every model tried, so nothing was changed. Please try again in a few minutes. Google said: ' + failures.join(' · '));
 }
 
 function googleMessage_(res) {
