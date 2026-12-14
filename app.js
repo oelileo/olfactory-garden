@@ -64,6 +64,12 @@
       data.photos.push({ at, plantId: id, type: 'Garden', caption: 'Added with Gemini', author: p.author, url: p.dataUrl });
       return { ok: true, plantId: id, name: p.hint || 'Demo plant', newSpecies: true, stories: 0, confidence: 'high' };
     }
+    if (action === 'fixPlant') {
+      const pl = data.plants.find((x) => x.id === p.plantId);
+      if (data.editPin && p.pin !== '1234') throw new Error('That PIN isn\'t right.');
+      pl.name = p.correction.slice(0, 40);
+      return { ok: true, plantId: pl.id, name: pl.name, newSpecies: false, stories: 0 };
+    }
     if (action === 'story') data.stories.push({ at, speciesKey: p.speciesKey, title: p.title, region: p.region, text: p.text, source: p.source, author: p.author });
     return { ok: true, at };
   }
@@ -290,12 +296,14 @@
       (gardenPhotos.length + bloomPhotos.length ? '<section class="card"><h2>Photos</h2><div class="gallery">' +
         photosFor(p.id).map((ph, i) => '<button data-photo="' + i + '">' + imgTag(ph, '', 400, ph.caption) + '</button>').join('') + '</div></section>' : '') +
 
-      (p.visualId ? '<section class="card"><details><summary>How to recognise it</summary><p>' + esc(p.visualId) + '</p></details></section>' : '');
+      (p.visualId ? '<section class="card"><details><summary>How to recognise it</summary><p>' + esc(p.visualId) + '</p></details></section>' : '') +
+      '<p class="fix-line">Something wrong with this plant? <button class="linkbtn" id="fix">Fix with Gemini</button></p>';
 
     app.querySelectorAll('[data-hero]').forEach((b) => b.onclick = () => { heroMode[p.id] = b.dataset.hero; renderPlant(p.id); });
     document.getElementById('log').onclick = () => openLog(p);
     document.getElementById('photo').onclick = () => openPhoto(p);
     document.getElementById('story').onclick = () => openStory(p);
+    document.getElementById('fix').onclick = () => openFix(p);
     const all = photosFor(p.id);
     app.querySelectorAll('[data-photo]').forEach((b) => b.onclick = () => openLightbox(all[Number(b.dataset.photo)]));
   }
@@ -421,6 +429,45 @@
       heroMode[p.id] = type === 'Bloom' ? 'bloom' : 'garden';
       submitWith(d, d.querySelector('#save'), () => apiPost('photo', { plantId: p.id, type, dataUrl, caption: d.querySelector('#caption').value, author }))
         .then(() => toast('Photo added'));
+    };
+  }
+
+  function openFix(p) {
+    const d = dialog(
+      '<form class="sheet" method="dialog"><header><h2>Fix with Gemini</h2><button type="button" class="iconbtn" data-close>Cancel</button></header>' +
+      '<p class="faint">Say what\'s wrong and Gemini updates this plant\'s names, Thai name, botanical name, description, scent and care. If it\'s a species the garden doesn\'t have yet, it also adds its scent details and stories. The number, pot and zone stay the same, and the old details are kept in the Change Log tab.</p>' +
+      '<label class="field">What should change?<textarea id="correction" required maxlength="500" placeholder="e.g. This is a Cape Gardenia (Gardenia jasminoides), not a Golden Gardenia"></textarea></label>' +
+      '<label class="field">New photo (optional)<input id="file" type="file" accept="image/*"></label><img class="preview hidden" id="pv" alt="">' +
+      (data.editPin ? '<label class="field">Edit PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" required></label>' : '') +
+      authorPicker() +
+      '<p class="error"></p><p class="faint hidden" id="progress"></p><button class="btn primary" id="save">Fix this plant</button></form>');
+    wireChips(d);
+    let dataUrl = '';
+    d.querySelector('#file').onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      try { dataUrl = await shrink(f, 1600, 0.84); const pv = d.querySelector('#pv'); pv.src = dataUrl; pv.classList.remove('hidden'); }
+      catch (err) { d.querySelector('.error').textContent = 'Could not read that image.'; }
+    };
+    d.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const err = d.querySelector('.error'), btn = d.querySelector('#save'), progress = d.querySelector('#progress');
+      const author = d.querySelector('#author').value.trim();
+      store.set(STORE.author, author);
+      err.textContent = ''; btn.disabled = true; progress.classList.remove('hidden');
+      const started = Date.now();
+      const tick = () => { progress.textContent = 'Gemini is updating the plant… ' + Math.round((Date.now() - started) / 1000) + 's'; };
+      tick(); const timer = setInterval(tick, 1000);
+      try {
+        const res = await apiPost('fixPlant', {
+          plantId: p.id, correction: d.querySelector('#correction').value.trim(), dataUrl,
+          pin: d.querySelector('#pin') ? d.querySelector('#pin').value : '', author,
+        });
+        clearInterval(timer); d.close();
+        await load(true);
+        toast('Updated No. ' + pad(res.plantId) + ': ' + res.name + (res.newSpecies ? ', with new species details' : '') + '. Check the details.');
+      } catch (e2) {
+        clearInterval(timer); progress.classList.add('hidden'); err.textContent = e2.message; btn.disabled = false;
+      }
     };
   }
 

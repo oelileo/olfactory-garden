@@ -29,20 +29,16 @@ function setGeminiKey() {
 
 /** API handler for action "addPlant". Runs the slow Gemini call before taking the script lock. */
 function addPlant_(b) {
-  const key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
-  if (!key) throw new Error('Gemini isn\'t set up yet. In the sheet: Olfactory Garden → Set Gemini API key.');
-
+  const key = geminiKey_();
   const rawId = clean_(b.catalogId, 40);
   const id = plantIdFrom_(rawId);
   if (!id) throw new Error('Enter the plant\'s catalog number.');
   assertIdFree_(id);
 
-  const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(b.dataUrl || '');
-  if (!m) throw new Error('Take or choose a photo of the plant first.');
+  const image = parseImage_(b.dataUrl);
+  if (!image) throw new Error('Take or choose a photo of the plant first.');
 
-  const known = readPlants_().map(function (p) { return p.botanical; })
-    .filter(function (v, i, a) { return v && a.indexOf(v) === i; });
-  const info = identifyPlant_(key, m[1], m[2], clean_(b.hint, 200), known);
+  const info = identifyPlant_(key, image, clean_(b.hint, 200), knownBotanicals_(), null);
   if (!info.botanicalName || !info.englishName) {
     throw new Error('Gemini couldn\'t identify this plant. Try a clearer photo, or type what it is in "What is it?".');
   }
@@ -51,62 +47,131 @@ function addPlant_(b) {
   lock.waitLock(20000);
   try {
     assertIdFree_(id);  // someone may have used the number while Gemini was thinking
-    appendByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', {
-      'Catalog ID': rawId,
-      'Qty in Container': clean_(b.qty, 20) || '1',
-      'Container Type & Setup': clean_(b.container, 200) || info.containerFromPhoto,
-      'English Name': info.englishName,
-      'Thai Name': info.thaiName,
-      'Phonetic': info.phonetic,
-      'Botanical Name': info.botanicalName,
-      'Master Plan Zone': clean_(b.zone, 200),
-      'Visual Identification': info.visualIdentification,
-      'Scent / Flavor Profile': info.scentProfile,
-      'Sunlight': info.sunlight,
-      'Potting': info.potting,
-      'Watering': info.watering,
-    });
-
-    const key2 = speciesKey_(info.botanicalName);
-    const speciesSheet = sheet_(CFG.SPECIES_SHEET);
-    const isNewSpecies = readTable_(speciesSheet).rows.every(function (r) { return r['Species Key'] !== key2; });
-    let storyCount = 0;
-    if (isNewSpecies) {
-      const s = info.species || {};
-      const img = wikipediaImage_(key2.replace(/\s+spp\.?$/, '')) || inaturalistImage_(key2.replace(/\s+spp\.?$/, '')) || {};
-      appendByHeaders_(speciesSheet, null, {
-        'Species Key': key2,
-        'Common Name': info.englishName,
-        'Fragrance Family': s.fragranceFamily,
-        'Scent Notes': s.scentNotes,
-        'Where the Scent Lives': s.whereScentLives,
-        'Peak Scent Time': s.peakScentTime,
-        'Bloom Season': s.bloomSeason,
-        'Key Aroma Molecules': s.keyAromaMolecules,
-        'Perfumery Link': s.perfumeryLink,
-        'Safety Note': s.safetyNote,
-        'Bloom Image URL': img.url,
-        'Bloom Image Credit': img.credit,
-      });
-      const now = new Date();
-      (info.stories || []).slice(0, 3).forEach(function (st) {
-        if (!st || !st.story) return;
-        appendByHeaders_(sheet_(CFG.STORIES_SHEET), null, {
-          'Species Key': key2, 'Title': st.title, 'Region / Culture': st.region, 'Story': st.story,
-          'Source': st.source, 'Added By': st.sourceUrl || 'Gemini — verify', 'Timestamp': now,
-        });
-        storyCount++;
-      });
-    }
-
+    const row = identityFields_(info);
+    row['Catalog ID'] = rawId;
+    row['Qty in Container'] = clean_(b.qty, 20) || '1';
+    row['Container Type & Setup'] = clean_(b.container, 200) || info.containerFromPhoto;
+    row['Master Plan Zone'] = clean_(b.zone, 200);
+    appendByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', row);
+    const sp = ensureSpecies_(info);
     addPhoto_({ plantId: id, type: 'Garden', dataUrl: b.dataUrl, caption: 'Added with Gemini', author: b.author });
     return {
-      plantId: id, name: info.englishName, botanical: info.botanicalName, newSpecies: isNewSpecies,
-      stories: storyCount, confidence: info.confidence, note: info.identificationNote,
+      plantId: id, name: info.englishName, botanical: info.botanicalName, newSpecies: sp.isNew,
+      stories: sp.stories, confidence: info.confidence, note: info.identificationNote,
     };
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * API handler for action "fixPlant": the gardener says what's wrong ("this is a Cape Gardenia,
+ * not a Golden Gardenia"), Gemini rewrites the plant's identity, scent and care, and a new
+ * species gets its Species row and stories. Catalog ID, qty, container and zone are kept.
+ * The old row is copied to the "Change Log" tab first.
+ */
+function fixPlant_(b) {
+  requireEditPin_(b.pin);
+  const key = geminiKey_();
+  const plant = findPlant_(b.plantId);
+  const correction = clean_(b.correction, 500);
+  if (!correction) throw new Error('Say what should change, e.g. "This is a Cape Gardenia, not a Golden Gardenia".');
+  const image = parseImage_(b.dataUrl) || latestPhoto_(plant.id);
+
+  const info = identifyPlant_(key, image, correction, knownBotanicals_(), plant);
+  if (!info.botanicalName || !info.englishName) throw new Error('Gemini couldn\'t work out the correction. Try describing it differently.');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    // Make sure the log exists before changing anything, so old details can't be lost.
+    const log = ensureSheet_(SpreadsheetApp.getActive(), 'Change Log', ['Timestamp', 'Plant ID', 'Changed By', 'Request', 'Old Name', 'Old Botanical Name', 'Old Row (all columns)']);
+    const old = updateRowByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', plant.id, identityFields_(info));
+    log.appendRow([new Date(), plant.id, author_(b.author), correction, plant.name, plant.botanical, JSON.stringify(old)]);
+    const sp = ensureSpecies_(info);
+    if (b.dataUrl && parseImage_(b.dataUrl)) {
+      addPhoto_({ plantId: plant.id, type: 'Garden', dataUrl: b.dataUrl, caption: 'Fixed with Gemini', author: b.author });
+    }
+    return { plantId: plant.id, name: info.englishName, botanical: info.botanicalName, newSpecies: sp.isNew, stories: sp.stories, confidence: info.confidence };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** The Master Catalogue columns Gemini writes (everything except ID, qty, container and zone). */
+function identityFields_(info) {
+  return {
+    'English Name': info.englishName,
+    'Thai Name': info.thaiName,
+    'Phonetic': info.phonetic,
+    'Botanical Name': info.botanicalName,
+    'Visual Identification': info.visualIdentification,
+    'Scent / Flavor Profile': info.scentProfile,
+    'Sunlight': info.sunlight,
+    'Potting': info.potting,
+    'Watering': info.watering,
+  };
+}
+
+/** Adds a Species row (with a bloom image) and stories if this species is new to the garden. */
+function ensureSpecies_(info) {
+  const key = speciesKey_(info.botanicalName);
+  const speciesSheet = sheet_(CFG.SPECIES_SHEET);
+  const isNew = readTable_(speciesSheet).rows.every(function (r) { return r['Species Key'] !== key; });
+  let stories = 0;
+  if (!isNew) return { key: key, isNew: false, stories: 0 };
+  const s = info.species || {};
+  const lookup = key.replace(/\s+spp\.?$/, '');
+  const img = wikipediaImage_(lookup) || inaturalistImage_(lookup) || {};
+  appendByHeaders_(speciesSheet, null, {
+    'Species Key': key,
+    'Common Name': info.englishName,
+    'Fragrance Family': s.fragranceFamily,
+    'Scent Notes': s.scentNotes,
+    'Where the Scent Lives': s.whereScentLives,
+    'Peak Scent Time': s.peakScentTime,
+    'Bloom Season': s.bloomSeason,
+    'Key Aroma Molecules': s.keyAromaMolecules,
+    'Perfumery Link': s.perfumeryLink,
+    'Safety Note': s.safetyNote,
+    'Bloom Image URL': img.url,
+    'Bloom Image Credit': img.credit,
+  });
+  const now = new Date();
+  (info.stories || []).slice(0, 3).forEach(function (st) {
+    if (!st || !st.story) return;
+    appendByHeaders_(sheet_(CFG.STORIES_SHEET), null, {
+      'Species Key': key, 'Title': st.title, 'Region / Culture': st.region, 'Story': st.story,
+      'Source': st.source, 'Added By': st.sourceUrl || 'Gemini — verify', 'Timestamp': now,
+    });
+    stories++;
+  });
+  return { key: key, isNew: true, stories: stories };
+}
+
+function geminiKey_() {
+  const key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  if (!key) throw new Error('Gemini isn\'t set up yet. In the sheet: Olfactory Garden → Set Gemini API key.');
+  return key;
+}
+
+function setEditPin() {
+  const ui = SpreadsheetApp.getUi();
+  const res = ui.prompt('Edit PIN', 'Choose a PIN for "Fix with Gemini" (it changes plant details). Leave empty to let anyone fix plants.', ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  const pin = res.getResponseText().trim();
+  const props = PropertiesService.getScriptProperties();
+  if (pin) props.setProperty('EDIT_PIN', pin); else props.deleteProperty('EDIT_PIN');
+  ui.alert(pin ? 'PIN saved. The app will ask for it when fixing a plant.' : 'PIN removed. Anyone can fix plants.');
+}
+
+function requireEditPin_(pin) {
+  const expected = PropertiesService.getScriptProperties().getProperty('EDIT_PIN');
+  if (expected && String(pin || '').trim() !== expected) throw new Error('That PIN isn\'t right.');
+}
+
+function editPinRequired_() {
+  return !!PropertiesService.getScriptProperties().getProperty('EDIT_PIN');
 }
 
 function assertIdFree_(id) {
@@ -114,12 +179,40 @@ function assertIdFree_(id) {
   if (taken) throw new Error('No. ' + id + ' is already used by ' + (taken.name || 'another plant') + '. Pick another number.');
 }
 
-/** Asks Gemini to identify the photo; returns the parsed JSON object described by PLANT_SCHEMA_. */
-function identifyPlant_(key, mime, base64, hint, knownBotanicals) {
+function knownBotanicals_() {
+  return readPlants_().map(function (p) { return p.botanical; })
+    .filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+}
+
+function parseImage_(dataUrl) {
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(dataUrl || '');
+  return m ? { mime: m[1], data: m[2] } : null;
+}
+
+/** The plant's most recent photo from Drive, so Gemini can see it when fixing without a new photo. */
+function latestPhoto_(plantId) {
+  const rows = readTable_(sheet_(CFG.PHOTOS_SHEET), true).rows
+    .filter(function (r) { return String(r['Plant ID']) === String(plantId) && r['Drive File ID']; });
+  if (!rows.length) return null;
+  try {
+    const blob = DriveApp.getFileById(rows[rows.length - 1]['Drive File ID']).getBlob();
+    return { mime: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Asks Gemini to identify a plant and returns the parsed JSON described by PLANT_SCHEMA_.
+ * image may be null (a text-only correction). current is the plant's existing record when fixing.
+ */
+function identifyPlant_(key, image, hint, knownBotanicals, current) {
   const prompt = [
     'You catalogue plants for the Oelileo Olfactory Garden, a fragrance garden on a rooftop in Bangkok, Thailand.',
-    'Identify the plant in the photo and fill in every field. Write for a perfumer: precise, warm and plain.',
-    hint ? 'The gardener says it is: "' + hint + '". Use this unless the photo clearly shows otherwise.' : '',
+    current
+      ? 'This plant is recorded as "' + current.name + '" (' + current.botanical + '). The gardener says this needs correcting: "' + hint + '". Trust the gardener, and return the corrected record for the plant.'
+      : 'Identify the plant in the photo and fill in every field.' + (hint ? ' The gardener says it is: "' + hint + '". Use this unless the photo clearly shows otherwise.' : ''),
+    'Write for a perfumer: precise, warm and plain.',
     knownBotanicals.length ? 'If it is the same species as one already in the garden, copy that botanical name exactly: ' + knownBotanicals.join('; ') + '.' : '',
     'botanicalName must start with "Genus species" (use "Genus spp." if the species is unknown); extra names go in brackets after.',
     'Care fields (sunlight, potting, watering) are for a rooftop in Bangkok\'s tropical climate, using containers and a 3:1:1 free-draining mix where sensible.',
@@ -128,8 +221,10 @@ function identifyPlant_(key, mime, base64, hint, knownBotanicals) {
     'Never invent facts: leave a field as an empty string if you do not know it. Set confidence to "low" if you are unsure of the identification and explain why in identificationNote.',
   ].filter(Boolean).join('\n');
 
+  const parts = [{ text: prompt }];
+  if (image) parts.push({ inline_data: { mime_type: image.mime, data: image.data } });
   const body = {
-    contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mime, data: base64 } }] }],
+    contents: [{ parts: parts }],
     generationConfig: { responseMimeType: 'application/json', responseSchema: PLANT_SCHEMA_, temperature: 0.4 },
   };
   const res = geminiGenerate_(key, body);
@@ -272,4 +367,33 @@ function appendByHeaders_(sh, marker, obj) {
   let last = values.length;
   while (last > hr + 1 && values[last - 1].every(function (x) { return x === ''; })) last--;
   sh.getRange(last + 1, hc + 1, 1, row.length).setValues([row]);
+}
+
+/**
+ * Overwrites the cells of the row whose ID column matches plantId, for each header that starts
+ * with one of obj's keys. Returns the row's old values (header → value) for the change log.
+ */
+function updateRowByHeaders_(sh, marker, plantId, obj) {
+  const values = sh.getDataRange().getDisplayValues();
+  let hr = -1, hc = 0;
+  for (let r = 0; r < values.length && hr < 0; r++) {
+    for (let c = 0; c < values[r].length; c++) {
+      if (String(values[r][c]).trim().indexOf(marker) === 0) { hr = r; hc = c; break; }
+    }
+  }
+  if (hr < 0) throw new Error('Could not find the "' + marker + '" header.');
+  const headers = values[hr].map(function (h) { return String(h).trim(); });
+  let target = -1;
+  for (let r = hr + 1; r < values.length; r++) {
+    if (plantIdFrom_(String(values[r][hc]).trim()) === String(plantId)) { target = r; break; }
+  }
+  if (target < 0) throw new Error('No plant with ID ' + plantId);
+  const old = {};
+  headers.forEach(function (h, c) {
+    if (!h) return;
+    old[h] = values[target][c];
+    const k = Object.keys(obj).filter(function (key) { return h.indexOf(key) === 0; })[0];
+    if (k && obj[k] != null && obj[k] !== '') sh.getRange(target + 1, c + 1).setValue(obj[k]);
+  });
+  return old;
 }

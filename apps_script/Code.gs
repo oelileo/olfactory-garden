@@ -74,6 +74,7 @@ function onOpen() {
     .addItem('1. Set up / sync app tabs', 'setup')
     .addItem('Fetch missing bloom images (Wikipedia)', 'fetchBloomImages')
     .addItem('Set Gemini API key (for "Add a plant")', 'setGeminiKey')
+    .addItem('Set edit PIN (for "Fix with Gemini")', 'setEditPin')
     .addSeparator()
     .addItem('Clean up sheet layout (backs up first)', 'cleanUpLayout')
     .addToUi();
@@ -246,6 +247,7 @@ function doPost(e) {
     const body = JSON.parse(e.postData.contents || '{}');
     // addPlant waits on Gemini for several seconds, so it takes the lock itself, only while writing.
     if (body.action === 'addPlant') return addPlant_(body);
+    if (body.action === 'fixPlant') return fixPlant_(body);
     const handlers = { journal: addJournal_, photo: addPhoto_, story: addStory_ };
     const fn = handlers[body.action];
     if (!fn) throw new Error('Unknown action: ' + body.action);
@@ -289,7 +291,7 @@ function getAllData_() {
       };
     });
 
-  return { plants: readPlants_(), species: species, journal: journal, photos: photos, stories: stories, now: new Date().toISOString() };
+  return { editPin: editPinRequired_(), plants: readPlants_(), species: species, journal: journal, photos: photos, stories: stories, now: new Date().toISOString() };
 }
 
 function addJournal_(b) {
