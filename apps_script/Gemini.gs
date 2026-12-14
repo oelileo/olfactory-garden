@@ -135,7 +135,11 @@ function changeLog_() {
     ['Timestamp', 'Plant ID', 'Changed By', 'Request', 'Old Name', 'Old Botanical Name', 'Old Row (all columns)']);
 }
 
-/** Moves a plant's Master Catalogue row to the "Removed Plants" tab. Its notes and photos stay. */
+/**
+ * Moves a plant's Master Catalogue row to the "Removed Plants" tab. Its scent notes and photos
+ * stay in the sheet but are relabelled "39 (removed 2026-12-14)", so if the number is reused the
+ * new plant starts clean instead of inheriting them.
+ */
 function removePlant_(id, request, who, log) {
   const master = sheet_(CFG.MASTER_SHEET);
   let found;
@@ -144,7 +148,18 @@ function removePlant_(id, request, who, log) {
   archive.appendRow([new Date(), who, request].concat(found.values));
   log.appendRow([new Date(), id, who, request, 'REMOVED: ' + (found.record['English Name'] || ''), found.record['Botanical Name'] || '', JSON.stringify(found.record)]);
   master.deleteRow(found.rowNumber);
+  const tag = id + ' (removed ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd') + ')';
+  [CFG.JOURNAL_SHEET, CFG.PHOTOS_SHEET].forEach(function (name) { relabelPlantId_(sheet_(name), id, tag); });
   return true;
+}
+
+function relabelPlantId_(sh, id, tag) {
+  const values = sh.getDataRange().getValues();
+  const col = values[0].map(function (h) { return String(h).trim(); }).indexOf('Plant ID');
+  if (col < 0) return;
+  for (let r = 1; r < values.length; r++) {
+    if (String(values[r][col]).trim() === String(id)) sh.getRange(r + 1, col + 1).setValue(tag);
+  }
 }
 
 /** True when the request text contains this catalog number on its own (39, #39, 039, No. 39). */
