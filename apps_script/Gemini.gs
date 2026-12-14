@@ -4,7 +4,7 @@
  * species is new) and 2–3 stories. The photo is saved as the plant's garden photo.
  *
  * Needs a Gemini API key from aistudio.google.com: Olfactory Garden → Set Gemini API key.
- * The model is picked automatically (newest stable "flash" model) and remembered.
+ * The model is picked automatically (newest stable everyday model, e.g. Flash or Hydrogen) and remembered.
  */
 
 const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta/';
@@ -216,13 +216,17 @@ function geminiModel_(key) {
     try { msg += ': ' + JSON.parse(res.getContentText()).error.message; } catch (e) { /* keep code only */ }
     throw new Error(msg);
   }
+  // Model names change over time (e.g. gemini-2.5-flash, gemini-4-hydrogen), so rank what the key
+  // can use instead of matching one name: newest version first, preferring the fast everyday tier
+  // over pro/ultra and stable over preview; skip image, audio, live and embedding models.
   const models = (JSON.parse(res.getContentText()).models || [])
     .filter(function (m) { return (m.supportedGenerationMethods || []).indexOf('generateContent') !== -1; })
     .map(function (m) { return m.name.replace(/^models\//, ''); })
-    .filter(function (n) { return /^gemini-[\d.]+-flash/.test(n) && !/lite|image|tts|live|audio|embed|thinking|exp/.test(n); });
+    .filter(function (n) { return /^gemini-\d/.test(n) && !/image|tts|live|audio|embed|exp|robotics|computer-use|nano/.test(n); });
   const version = function (n) { return parseFloat((/^gemini-([\d.]+)/.exec(n) || [0, 0])[1]); };
+  const tier = function (n) { return /pro|ultra|deep-think/.test(n) ? 0 : /lite/.test(n) ? 1 : 2; };
   const stable = function (n) { return /preview/.test(n) ? 0 : 1; };
-  models.sort(function (a, b) { return version(b) - version(a) || stable(b) - stable(a) || a.length - b.length; });
+  models.sort(function (a, b) { return version(b) - version(a) || tier(b) - tier(a) || stable(b) - stable(a) || a.length - b.length; });
   if (!models.length) throw new Error('No suitable Gemini model is available for this key.');
   props.setProperty('GEMINI_MODEL', models[0]);
   return models[0];
