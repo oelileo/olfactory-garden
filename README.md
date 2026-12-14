@@ -65,6 +65,10 @@ Before anything changes, the old row is copied to the **Change Log** tab, so any
 - **New plant:** Wade adds a row to Master Catalogue, then you run *Set up / sync app tabs* again. That creates its Species row and fetches a bloom image. Re-running is safe: it only fills empty cells.
 - **Better bloom image:** paste any image URL into *Species → Bloom Image URL*. Or upload your own photo as *In bloom* in the app, which always wins over the online one.
 
+## Publishing app changes
+
+After editing `app.js`, `styles.css` or `config.js`, run `./bump-version.sh` before pushing. It stamps a new version, and phones that already have the app open reload into it automatically (home-screen apps otherwise keep an old copy for days).
+
 ## Local testing
 
 ```bash

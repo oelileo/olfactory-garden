@@ -592,7 +592,25 @@
       }).join('') + '</div>';
   }
 
+  // ------------------------------------------------------------ updates
+  // Home-screen apps can keep an old copy of index.html for days. On open (and when brought back
+  // to the front) compare our version with version.json and reload into the new one if it changed.
+  async function checkForUpdate() {
+    try {
+      const res = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+      const latest = (await res.json()).v;
+      if (!latest || !window.APP_VERSION || latest === window.APP_VERSION) return;
+      let tried = null;
+      try { tried = sessionStorage.getItem('og.updatedTo'); } catch (e) { /* ignore */ }
+      if (tried === latest) return;  // never loop if the new copy still reports the old version
+      try { sessionStorage.setItem('og.updatedTo', latest); } catch (e) { /* ignore */ }
+      location.replace(location.pathname + '?v=' + latest + location.hash);
+    } catch (e) { /* offline: keep running the copy we have */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+
   // ------------------------------------------------------------ start
+  checkForUpdate();
   route();
   if (CONFIG.apiUrl) load();
 })();
