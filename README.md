@@ -68,6 +68,14 @@ Before anything changes, the old row is copied to the **Change Log** tab, so any
 - **New plant:** Wade adds a row to Master Catalogue, then you run *Set up / sync app tabs* again. That creates its Species row and fetches a bloom image. Re-running is safe: it only fills empty cells.
 - **Better bloom image:** paste any image URL into *Species → Bloom Image URL*. Or upload your own photo as *In bloom* in the app, which always wins over the online one.
 
+## Flower pictures
+
+Each plant can have its own bloom picture (*Bloom Image URL* / *Bloom Image Credit*, added at the end of the Master Catalogue). Without one, the species picture is shown, with a warning when the plant is a named variety. **Wrong flower picture? Choose another** on the plant page (or telling Fix with Gemini that the picture is wrong) lists real photos: files named after the variety on Wikimedia, community-confirmed *flowering* photos on iNaturalist, then other photos of the species. A person picks the match, or "None of these" to show no picture. Your own **Add photo → In bloom** always wins.
+
+## Tests
+
+`node tests/run.js` checks the script against a fake sheet, Gemini and photo sites. `node tests/live.js "Rosa spp. ('William Shakespeare')"` runs a real picture search and writes nothing.
+
 ## Publishing app changes
 
 After editing `app.js`, `styles.css` or `config.js`, run `./bump-version.sh` before pushing. It stamps a new version, and phones that already have the app open reload into it automatically (home-screen apps otherwise keep an old copy for days).

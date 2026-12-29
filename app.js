@@ -72,6 +72,8 @@
       data.plants = data.plants.filter((x) => !removed.includes(x.id));
       return { ok: true, plantId: pl.id, name: pl.name, reidentified: false, changed: ['Qty in Container'], removed, newSpecies: false };
     }
+    if (action === 'findBloom') return { ok: true, plantId: p.plantId, variety: '', species: 'Demo', busy: false, candidates: Object.values(data.species).filter((s) => s.bloomImage).map((s) => ({ url: s.bloomImage, title: s.commonName, credit: s.bloomCredit, match: 'species' })) };
+    if (action === 'setBloom') { const pl = data.plants.find((x) => x.id === p.plantId); pl.bloomImage = p.url; pl.bloomCredit = p.credit; return { ok: true }; }
     if (action === 'story') data.stories.push({ at, speciesKey: p.speciesKey, title: p.title, region: p.region, text: p.text, source: p.source, author: p.author });
     return { ok: true, at };
   }
@@ -229,12 +231,27 @@
     document.getElementById('list').innerHTML = html || '<p class="muted">No plants match.</p>';
   }
 
+  /** The online bloom picture: this plant's own choice, else its species' ('NONE' = deliberately none). */
+  function refPicture(p) {
+    const s = speciesOf(p);
+    if (p.bloomImage === 'NONE') return null;
+    if (p.bloomImage) return { url: imageUrl(p.bloomImage), credit: p.bloomCredit || 'Reference image', own: true };
+    return s.bloomImage ? { url: imageUrl(s.bloomImage), credit: s.bloomCredit || 'Reference image', own: false } : null;
+  }
+
+  /** Why a species-wide picture may not match this plant, or ''. */
+  function varietyWarning(p) {
+    const v = /['‘"“]([^'’"”]{3,60})['’"”]/.exec(p.botanical || '');
+    if (v) return 'This shows ' + p.speciesKey + ' in general, not ‘' + v[1] + '’.';
+    return / spp\.?$/.test(p.speciesKey || '') ? 'This shows one kind of ' + p.speciesKey.split(' ')[0] + ', not necessarily yours.' : '';
+  }
+
   function plantCard(p) {
     const garden = photosFor(p.id, 'Garden')[0];
-    const s = speciesOf(p);
+    const ref = refPicture(p);
     let thumb;
     if (garden) thumb = imgTag(garden, 'thumb', 200, '');
-    else if (s.bloomImage) thumb = '<img class="thumb" src="' + esc(imageUrl(s.bloomImage)) + '" alt="" loading="lazy">';
+    else if (ref) thumb = '<img class="thumb" src="' + esc(ref.url) + '" alt="" loading="lazy">';
     else thumb = '<div class="thumb placeholder">' + esc((p.name || '?').charAt(0)) + '</div>';
     const last = journalFor(p.id)[0];
     return '<a class="plant-card" href="#/p/' + esc(p.id) + '">' + thumb +
@@ -257,8 +274,9 @@
 
     // Hero: our own photo first; the bloom view prefers our bloom photo, then the online reference.
     const mode = heroMode[p.id] || (gardenPhotos.length ? 'garden' : 'bloom');
+    const ref = refPicture(p);
     const bloomShot = bloomPhotos[0] ? { html: imgTag(bloomPhotos[0], '', 1600, p.name + ' in bloom'), credit: 'Our garden · ' + fmtDate(bloomPhotos[0].at, { hour: undefined, minute: undefined, weekday: undefined }) }
-      : s.bloomImage ? { html: '<img src="' + esc(imageUrl(s.bloomImage)) + '" alt="' + esc(p.name) + ' in bloom">', credit: s.bloomCredit || 'Reference image' } : null;
+      : ref ? { html: '<img src="' + esc(ref.url) + '" alt="' + esc(p.name) + ' in bloom">', credit: ref.credit } : null;
     const gardenShot = gardenPhotos[0] ? { html: imgTag(gardenPhotos[0], '', 1600, p.name + ' in our garden'), credit: fmtDate(gardenPhotos[0].at, { hour: undefined, minute: undefined, weekday: undefined }) } : null;
     const shot = mode === 'garden' ? gardenShot : bloomShot;
     // Plants whose scent is in the leaves (or that never bloom) get a "Leaf" view instead of "In bloom".
@@ -278,6 +296,8 @@
         (mode === 'garden' ? bloomShot.html : gardenShot.html) + '<span>' + (mode === 'garden' ? refLabel : 'Our garden') + '</span></button>' : '') +
       '<div class="hero-toggle" role="group" aria-label="Image"><button data-hero="garden" aria-pressed="' + (mode === 'garden') + '">In our garden</button><button data-hero="bloom" aria-pressed="' + (mode === 'bloom') + '">' + refLabel + '</button></div>' +
       (shot && shot.credit ? '<div class="hero-credit">' + esc(shot.credit) + '</div>' : '') + '</div>' +
+      (bloomPhotos.length ? '' : '<p class="pic-line">' + (ref && !ref.own && varietyWarning(p) ? '<strong>' + esc(varietyWarning(p)) + '</strong> ' : '') +
+        '<button class="linkbtn" id="pick">' + (ref ? 'Wrong flower picture? Choose another' : 'Find a flower picture') + '</button></p>') +
 
       '<section class="plant-head"><div class="idtag">No. ' + pad(p.id) + ' · ' + esc(zoneShort(p.zone)) + '</div>' +
       '<h1>' + esc(p.name) + '</h1>' +
@@ -309,6 +329,8 @@
     document.getElementById('photo').onclick = () => openPhoto(p);
     document.getElementById('story').onclick = () => openStory(p);
     document.getElementById('fix').onclick = () => openFix(p);
+    const pick = document.getElementById('pick');
+    if (pick) pick.onclick = () => openPicker(p);
     const all = photosFor(p.id);
     app.querySelectorAll('[data-photo]').forEach((b) => b.onclick = () => openLightbox(all[Number(b.dataset.photo)]));
   }
@@ -440,7 +462,7 @@
   function openFix(p) {
     const d = dialog(
       '<form class="sheet" method="dialog"><header><h2>Fix with Gemini</h2><button type="button" class="iconbtn" data-close>Cancel</button></header>' +
-      '<p class="faint">Say in your own words what should change. Gemini can re-identify this plant (names, Thai name, species, scent and care, plus new species details and stories), change how many are in the pot, the pot or the zone, remove this plant\'s photos, and remove plant numbers you name. Removed plants move to the Removed Plants tab and every change is kept in the Change Log, so nothing is lost.</p>' +
+      '<p class="faint">Say in your own words what should change. Gemini can re-identify this plant (names, Thai name, species, scent and care, plus new species details and stories), change how many are in the pot, the pot or the zone, find a better flower picture, remove this plant\'s photos, and remove plant numbers you name. Removed plants move to the Removed Plants tab and every change is kept in the Change Log, so nothing is lost.</p>' +
       '<label class="field">What should change?<textarea id="correction" required maxlength="500" placeholder="e.g. This is a Cape Gardenia, not a Golden Gardenia.&#10;or: Remove #39. #38 now has 3 in the box."></textarea></label>' +
       '<label class="field">Photo to help Gemini (optional, not saved to the plant)<input id="file" type="file" accept="image/*"></label><img class="preview hidden" id="pv" alt="">' +
       (data.editPin ? '<label class="field">Edit PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" required></label>' : '') +
@@ -476,11 +498,57 @@
         if (res.photosRemoved) done.push('Removed ' + res.photosRemoved + ' photo' + (res.photosRemoved === 1 ? '' : 's') + ' from No. ' + pad(res.plantId));
         if ((res.removed || []).length) done.push('Removed ' + res.removed.map((x) => 'No. ' + pad(x)).join(', '));
         if ((res.removed || []).includes(String(p.id))) location.hash = '#/';
-        toast((done.join('. ') || 'Done') + '.');
+        if (done.length || !res.openPicker) toast((done.join('. ') || 'Done') + '.');
+        if (res.openPicker && plantById(p.id)) openPicker(plantById(p.id));
       } catch (e2) {
         clearInterval(timer); progress.classList.add('hidden'); err.textContent = e2.message; btn.disabled = false;
       }
     };
+  }
+
+  const MATCH = { variety: 'Named as this variety', flowering: 'Confirmed species, in flower', species: 'Named as this species', search: 'From your search' };
+
+  /** Shows real photos to compare with the plant; a person decides which one is right. */
+  function openPicker(p) {
+    const d = dialog('<div class="sheet"><header><h2>Which flower is yours?</h2><button type="button" class="iconbtn" data-close>Cancel</button></header>' +
+      '<p class="faint">Pictures for ' + esc(p.name) + ' (No. ' + pad(p.id) + '). Tap the one that matches. If you aren’t sure, choose none: no picture is safer than a wrong one.</p>' +
+      '<div id="cands" class="cands"></div><p class="faint" id="pstatus"></p>' +
+      '<form id="again" class="again"><input id="pq" maxlength="120" placeholder="Search another name" aria-label="Search another name"><button class="btn">Search</button></form>' +
+      (data.editPin ? '<label class="field">Edit PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off"></label>' : '') +
+      '<p class="error"></p><button type="button" class="btn primary" id="use" disabled>Use this picture</button><button type="button" class="btn" id="none">None of these: show no picture</button></div>');
+    const $ = (q) => d.querySelector(q);
+    let list = [], chosen = null, run = 0;
+    async function search(query) {
+      const mine = ++run;
+      chosen = null; $('#use').disabled = true; $('#cands').innerHTML = ''; $('.error').textContent = '';
+      $('#pstatus').textContent = 'Looking on Wikimedia and iNaturalist…';
+      try {
+        const r = await apiPost('findBloom', { plantId: p.id, query: query || '' });
+        if (mine !== run) return;
+        list = r.candidates;
+        const noun = query || (r.variety ? '‘' + r.variety + '’' : r.species);
+        $('#pstatus').textContent = (r.variety && !query && !list.some((c) => c.match === 'variety') ? 'No picture named ‘' + r.variety + '’ was found' + (list.length ? '; these show the species only. ' : '. ') : '') +
+          (r.busy ? 'One picture source was busy, so there may be more. Try again in a minute.' : list.length ? '' : !query && !r.variety && / spp\.?$/.test(r.species) ? 'This plant’s exact variety isn’t recorded, so there’s nothing reliable to look up yet. Type a variety name to search, or add your own with “Add photo” when it blooms.' : 'Nothing found for ' + noun + '. Try another name, or add your own with “Add photo” when it blooms.');
+        $('#cands').innerHTML = list.map((c, i) => '<button type="button" class="cand" data-i="' + i + '" aria-pressed="false"><img src="' + esc(c.url) + '" alt="' + esc(c.title) + '" loading="lazy"><b>' + esc(MATCH[c.match] || '') + '</b><span>' + esc(c.title) + '</span></button>').join('');
+        d.querySelectorAll('.cand').forEach((b) => b.onclick = () => {
+          chosen = list[Number(b.dataset.i)]; $('#use').disabled = false;
+          d.querySelectorAll('.cand').forEach((x) => x.setAttribute('aria-pressed', x === b));
+        });
+      } catch (e) { if (mine === run) { $('#pstatus').textContent = ''; $('.error').textContent = e.message; } }
+    }
+    async function save(url, credit) {
+      const btns = [$('#use'), $('#none')];
+      btns.forEach((b) => b.disabled = true); $('.error').textContent = ''; $('#pstatus').textContent = 'Saving…';
+      try {
+        await apiPost('setBloom', { plantId: p.id, url, credit, author: store.get(STORE.author) || '', pin: $('#pin') ? $('#pin').value : '' });
+        heroMode[p.id] = 'bloom'; d.close(); await load(true);
+        toast(url === 'NONE' ? 'No flower picture will show for No. ' + pad(p.id) + '.' : 'Flower picture updated for No. ' + pad(p.id) + '.');
+      } catch (e) { $('#pstatus').textContent = ''; $('.error').textContent = e.message; $('#none').disabled = false; $('#use').disabled = !chosen; }
+    }
+    $('#again').onsubmit = (e) => { e.preventDefault(); search($('#pq').value.trim()); };
+    $('#use').onclick = () => chosen && save(chosen.url, chosen.credit);
+    $('#none').onclick = () => save('NONE', '');
+    search('');
   }
 
   function openStory(p) {

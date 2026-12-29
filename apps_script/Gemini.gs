@@ -43,6 +43,8 @@ function addPlant_(b) {
     throw new Error('Gemini couldn\'t identify this plant. Try a clearer photo, or type what it is in "What is it?".');
   }
 
+  const bloom = varietyPhoto_(info.botanicalName);
+
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -54,6 +56,7 @@ function addPlant_(b) {
     row['Master Plan Zone'] = normalizeZone_(b.zone);
     appendByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', row);
     const sp = ensureSpecies_(info);
+    if (bloom) writeBloom_(id, bloom.url, bloom.credit + ' · picked automatically, please check');
     // The photo is only used to identify the plant; it isn't saved to the plant (add photos later with "Add photo").
     return {
       plantId: id, name: info.englishName, botanical: info.botanicalName, newSpecies: sp.isNew,
@@ -99,9 +102,15 @@ function fixPlant_(b) {
   if (normalizeContainer_(info.container)) details['Container Type & Setup'] = normalizeContainer_(info.container);
   if (normalizeZone_(info.zone)) details['Master Plan Zone'] = normalizeZone_(info.zone);
   const updates = rewrite ? Object.assign(identityFields_(info), details) : details;
+  // "That's the wrong flower picture" → the app opens the picture chooser.
+  const openPicker = asksForPicture_(request) && !removePhotos;
+  if (!Object.keys(updates).length && !removeIds.length && !removePhotos && openPicker) {
+    return { plantId: plant.id, name: plant.name, reidentified: false, changed: [], removed: [], openPicker: true };
+  }
   if (!Object.keys(updates).length && !removeIds.length && !removePhotos) {
     throw new Error('Gemini didn\'t find anything to change. ' + (info.summary ? 'It understood: "' + info.summary + '". ' : '') + 'Try saying it more directly.');
   }
+  const bloom = rewrite ? varietyPhoto_(info.botanicalName) : null;
 
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -113,7 +122,11 @@ function fixPlant_(b) {
     if (Object.keys(updates).length) {
       const old = updateRowByHeaders_(master, 'Catalog ID', plant.id, updates);
       log.appendRow([new Date(), plant.id, who, request, plant.name, plant.botanical, JSON.stringify(old)]);
-      if (rewrite) sp = ensureSpecies_(info);
+      if (rewrite) {
+        sp = ensureSpecies_(info);
+        // The old picture belonged to the old identity (it's still in the Change Log).
+        if (bloom || plant.bloomImage) writeBloom_(plant.id, bloom ? bloom.url : '', bloom ? bloom.credit + ' · picked automatically, please check' : '');
+      }
     }
     let photosRemoved = 0;
     if (removePhotos) {
@@ -129,7 +142,7 @@ function fixPlant_(b) {
     return {
       plantId: plant.id, name: rewrite ? info.englishName : plant.name, botanical: rewrite ? info.botanicalName : plant.botanical,
       reidentified: rewrite, changed: Object.keys(details), removed: removed, photosRemoved: photosRemoved, newSpecies: sp.isNew, stories: sp.stories,
-      summary: info.summary,
+      summary: info.summary, openPicker: openPicker && removed.indexOf(plant.id) === -1,
     };
   } finally {
     lock.releaseLock();
@@ -154,6 +167,213 @@ function normalizeContainer_(v) {
   if (/box|square|crate/.test(t)) return CONTAINERS_[1];
   if (/\b(pot|pots|bucket|round|urn|tub)\b/.test(t)) return CONTAINERS_[0];
   return '';
+}
+
+// ---------------------------------------------------------------- bloom pictures
+
+/**
+ * API "findBloom" (changes nothing): real photos that might show this plant in flower, most
+ * specific first, for a person to compare with their own plant. match is 'variety' (the file is
+ * named after this variety), 'flowering' (community-confirmed species, tagged as flowering) or
+ * 'species' (file named after the species). busy is true if a source didn't answer, so the app
+ * never reports "no pictures exist" when it only failed to look.
+ */
+function findBloom_(b) {
+  const plant = findPlant_(b.plantId);
+  const typed = clean_(b.query, 120);
+  const species = speciesKey_(plant.botanical);
+  const genus = species.split(' ')[0];
+  const variety = varietyOf_(plant.botanical);
+  const exact = !/ spp\.?$/.test(species);
+  const wanted = [];  // { url, read(json) → candidates }
+  if (typed) {
+    wanted.push(commonsSearch_(typed, 'search', null));
+    wanted.push(inatTaxon_(typed));
+  } else {
+    if (variety) {
+      wanted.push(commonsCategory_(genus + " '" + variety + "'", 'variety'));
+      wanted.push(commonsSearch_(genus + ' "' + variety + '"', 'variety', [genus, variety]));
+    }
+    if (exact) {
+      wanted.push(inatTaxon_(species));
+      wanted.push(commonsSearch_('"' + species + '" flower', 'species', [species]));
+      wanted.push(commonsSearch_('"' + species + '"', 'species', [species]));
+    }
+  }
+  const first = fetchAllJson_(wanted.map(function (w) { return w.url; }));
+  let busy = first.some(function (j) { return !j; });
+  let found = [], taxon = null;
+  wanted.forEach(function (w, i) {
+    if (!first[i]) return;
+    if (w.taxonName) { taxon = exactTaxon_(first[i], w.taxonName); return; }
+    // Take a few from each album first, so look-alike versions ("… 2000") are shown side by side.
+    const got = w.read(first[i]);
+    found = variety && !typed ? found.concat(w.album ? got.slice(0, 6) : got) : found.concat(got);
+  });
+  if (taxon) {
+    const j = fetchAllJson_([inatFlowering_(taxon.id)])[0];
+    if (j) found = found.concat(readObservations_(j, taxon.name)); else busy = true;
+  }
+  const rank = { variety: 0, search: 0, flowering: 1, species: 2 };
+  const seen = {};
+  found = found.map(function (c, i) { return { c: c, i: i }; })
+    .sort(function (x, y) { return rank[x.c.match] - rank[y.c.match] || x.i - y.i; })
+    .map(function (x) { return x.c; })
+    .filter(function (c) { const k = c.id; if (seen[k]) return false; seen[k] = true; return true; });
+  // At most two from the same photo series ("… 2021-09-02 0924, 0925"), and room for each kind.
+  const series = {}, count = {};
+  found = found.filter(function (c) {
+    if (c.match === 'flowering') return true;
+    const k = c.title.replace(/[\s\-(]*\d{1,4}\)?$/, '');
+    series[k] = (series[k] || 0) + 1;
+    return series[k] <= 2;
+  });
+  found = found.filter(function (c) { count[c.match] = (count[c.match] || 0) + 1; return count[c.match] <= (c.match === 'species' ? 6 : 10); }).slice(0, 20);
+  return { plantId: plant.id, variety: variety, species: species, candidates: found, busy: busy };
+}
+
+/** API "setBloom": saves the chosen picture for this one plant; url 'NONE' shows no picture at all. */
+function setBloom_(b) {
+  requireEditPin_(b.pin);
+  const plant = findPlant_(b.plantId);
+  const url = clean_(b.url, 600);
+  if (url !== 'NONE' && !/^https:\/\/(upload\.wikimedia\.org|thumb\.wikimedia\.org|commons\.wikimedia\.org|static\.inaturalist\.org|inaturalist-open-data\.s3\.amazonaws\.com)\//.test(url)) {
+    throw new Error('Pictures can only be chosen from Wikimedia or iNaturalist here. For your own photo, use "Add photo" → "In bloom".');
+  }
+  const old = readRowByHeaders_(sheet_(CFG.MASTER_SHEET), 'Catalog ID', plant.id).record;
+  changeLog_().appendRow([new Date(), plant.id, author_(b.author), url === 'NONE' ? 'Bloom picture: none of them matched' : 'Bloom picture chosen: ' + url,
+    plant.name, plant.botanical, JSON.stringify(old)]);
+  writeBloom_(plant.id, url, url === 'NONE' ? '' : sanitize_(clean_(b.credit, 300)));
+  return { plantId: plant.id, url: url };
+}
+
+/** Writes the plant's own picture cells, adding the two columns to the Master Catalogue if needed. */
+function writeBloom_(id, url, credit) {
+  const sh = sheet_(CFG.MASTER_SHEET);
+  const row = readRowByHeaders_(sh, 'Catalog ID', id);
+  const values = sh.getDataRange().getDisplayValues();
+  const hr = values.findIndex(function (r) { return r.some(function (c) { return String(c).trim().indexOf('Catalog ID') === 0; }); });
+  const headers = row.headers.slice();
+  [['Bloom Image URL', url], ['Bloom Image Credit', credit]].forEach(function (pair) {
+    let col = headers.indexOf(pair[0]);
+    if (col < 0) {
+      col = headers.push(pair[0]) - 1;
+      sh.getRange(hr + 1, col + 1).setValue(pair[0]).setFontWeight('bold');
+    }
+    sh.getRange(row.rowNumber, col + 1).setValue(pair[1]);
+  });
+}
+
+/** The variety name in quotes: "Rosa spp. ('William Shakespeare')" → "William Shakespeare". */
+function varietyOf_(botanical) {
+  const m = /['‘"“]([^'’"”]{3,60})['’"”]/.exec(String(botanical || ''));
+  return m ? m[1].trim() : '';
+}
+
+/** A photo filed under this exact variety, or null. Never falls back to a different variety. */
+function varietyPhoto_(botanical) {
+  const variety = varietyOf_(botanical);
+  if (!variety) return null;
+  try {
+    const w = commonsCategory_(speciesKey_(botanical).split(' ')[0] + " '" + variety + "'", 'variety');
+    const j = fetchAllJson_([w.url])[0];
+    return (j && w.read(j)[0]) || null;
+  } catch (e) { return null; }  // a missing picture must never stop a plant being saved
+}
+
+function asksForPicture_(request) {
+  return PHOTO_WORDS_.test(request) &&
+    /\b(wrong|incorrect|not|isn.?t|different|find|change|replace|update|new|better|actual|real|right|correct|bloom\w*|flower\w*)\b/i.test(request);
+}
+
+/** Maps, drawings and scanned books aren't useful for identifying a flower. */
+function notAFlowerPhoto_(name) {
+  let t = String(name);
+  try { t = decodeURIComponent(t); } catch (e) { /* keep as is */ }
+  t = t.split('?')[0].replace(/[_\-\/().,]+/g, ' ');
+  return /\b(maps?|range|distribution|svg|herbarium|specimen|illustration|drawing|painting|catalogue?|diagram|naturalis|logo|1[5-8]\d\d)\b/i.test(t) || /\(IA /.test(String(name));
+}
+
+const COMMONS_ = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url%7Cextmetadata%7Cmime&iiurlwidth=1200&';
+
+function commonsCategory_(name, match) {
+  return {
+    album: true,
+    url: COMMONS_ + 'generator=categorymembers&gcmtype=file&gcmlimit=20&gcmtitle=' + encodeURIComponent('Category:' + name),
+    read: function (j) { return readCommons_(j, match, null); },
+  };
+}
+
+function commonsSearch_(q, match, mustContain) {
+  return {
+    url: COMMONS_ + 'generator=search&gsrnamespace=6&gsrlimit=30&gsrsearch=' + encodeURIComponent(q),
+    read: function (j) { return readCommons_(j, match, mustContain); },
+  };
+}
+
+function readCommons_(j, match, mustContain) {
+  const pages = (j.query && j.query.pages) || {};
+  const plain = function (t) { return String(t || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim(); };
+  return Object.keys(pages).map(function (k) { return pages[k]; })
+    .sort(function (a, b) { return (a.index || 0) - (b.index || 0); })
+    .map(function (p) {
+      const i = (p.imageinfo || [])[0];
+      if (!i || !/^image\/(jpeg|png|webp)$/.test(i.mime) || notAFlowerPhoto_(p.title)) return null;
+      const title = p.title.replace(/^File:/, '').replace(/\.\w+$/, '').replace(/_/g, ' ');
+      if (mustContain && !mustContain.every(function (w) { return title.toLowerCase().indexOf(w.toLowerCase()) !== -1; })) return null;
+      const m = i.extmetadata || {};
+      const who = plain((m.Artist || {}).value).slice(0, 60), lic = plain((m.LicenseShortName || {}).value);
+      return { id: p.title, url: (i.thumburl || i.url).split('?')[0], title: title.slice(0, 90), match: match, page: i.descriptionurl,
+        credit: 'Wikimedia Commons — ' + title.slice(0, 80) + (who ? ' by ' + who : '') + (lic ? ' (' + lic + ')' : '') };
+    }).filter(Boolean);
+}
+
+function inatTaxon_(name) {
+  return { taxonName: name, url: 'https://api.inaturalist.org/v1/taxa?per_page=10&q=' + encodeURIComponent(name) };
+}
+
+/** iNaturalist returns near matches first sometimes (Ficus for Ficus carica), so insist on the name. */
+function exactTaxon_(j, name) {
+  const norm = function (t) { return String(t || '').toLowerCase().replace(/×/g, ' ').replace(/\s+/g, ' ').trim(); };
+  return (j.results || []).filter(function (t) {
+    return norm(t.name) === norm(name) || norm(t.matched_term) === norm(name);
+  })[0] || null;
+}
+
+/** Observations people tagged "flowering", with the species confirmed by the community. */
+function inatFlowering_(taxonId) {
+  return 'https://api.inaturalist.org/v1/observations?photos=true&per_page=10&order_by=votes&term_id=12&term_value_id=13' +
+    '&photo_license=cc0,cc-by,cc-by-nc,cc-by-sa,cc-by-nc-sa,cc-by-nd,cc-by-nc-nd&taxon_id=' + taxonId;
+}
+
+function readObservations_(j, taxonName) {
+  return (j.results || []).map(function (o) {
+    const ph = (o.photos || [])[0];
+    if (!ph || !ph.url) return null;
+    return { id: 'inat' + ph.id, url: ph.url.replace('/square.', '/large.'), match: 'flowering', page: o.uri,
+      title: taxonName + ', flowering' + (o.place_guess ? ' — ' + String(o.place_guess).slice(0, 40) : ''),
+      credit: 'iNaturalist — ' + taxonName + ', ' + (ph.attribution || '').slice(0, 120) };
+  }).filter(Boolean);
+}
+
+/** Fetches several JSON addresses at once. Busy sources are retried twice; still busy → null. */
+function fetchAllJson_(urls) {
+  const out = urls.map(function () { return null; });
+  let todo = urls.map(function (u, i) { return i; });
+  for (let t = 0; t < 3 && todo.length; t++) {
+    if (t) Utilities.sleep(1500 * t);
+    const res = UrlFetchApp.fetchAll(todo.map(function (i) {
+      return { url: urls[i], muteHttpExceptions: true, headers: { 'User-Agent': 'OlfactoryGarden/1.0 (https://oelileo.github.io/olfactory-garden/)' } };
+    }));
+    todo = todo.filter(function (i, k) {
+      try {
+        const j = JSON.parse(res[k].getContentText());
+        if (res[k].getResponseCode() === 200 && !j.error) { out[i] = j; return false; }
+      } catch (e) { /* not JSON: treat as busy */ }
+      return true;
+    });
+  }
+  return out;
 }
 
 function changeLog_() {
@@ -407,7 +627,7 @@ function identifyPlant_(key, image, hint, knownBotanicals, current) {
     current
       ? ['This is plant No. ' + current.id + ', recorded as "' + current.name + '" (' + current.botanical + '), zone "' + current.zone + '", ' + (current.qty || '?') + ' in "' + current.container + '".',
         'The gardener asks: "' + hint + '". Trust the gardener.',
-        'Set rewriteIdentity to true only if they say the plant is a different plant or species, or that its names, description, scent or care are wrong; then fill in the full corrected record. Otherwise set it to false and leave the record fields empty.',
+        'Set rewriteIdentity to true only if they say the plant is a different plant or species, or that its names, description, scent or care are wrong (a wrong picture alone does NOT count); then fill in the full corrected record. Otherwise set it to false and leave the record fields empty.',
         'Fill qty, container or zone only if the gardener asks to change them. qty is how many plants share this pot or box, e.g. "3".',
         'removeThisPlant: true if the gardener asks to remove or delete this plant itself (e.g. "remove this plant", "it died"); otherwise false. Removing photos is NOT removing the plant.',
         'removePhotos: true if the gardener asks to remove or delete this plant\'s photo(s) or picture(s); otherwise false.',

@@ -35,6 +35,8 @@ const CFG = {
     ['Master Plan Zone', 'zone'],
     ['Visual Identification', 'visualId'],
     ['Scent / Flavor Profile', 'scentProfile'],
+    ['Bloom Image URL', 'bloomImage'],
+    ['Bloom Image Credit', 'bloomCredit'],
   ],
 };
 
@@ -132,7 +134,7 @@ function wikipediaImage_(name) {
   const page = pages[Object.keys(pages)[0]];
   const src = page && page.thumbnail && page.thumbnail.source;
   // Some species articles lead with a distribution map rather than a photo.
-  if (!src || /map|range|distribution|\.svg/i.test(decodeURIComponent(src))) return null;
+  if (!src || notAFlowerPhoto_(src)) return null;
   return { url: src, credit: 'Wikipedia — ' + page.title };
 }
 
@@ -248,7 +250,8 @@ function doPost(e) {
     // addPlant waits on Gemini for several seconds, so it takes the lock itself, only while writing.
     if (body.action === 'addPlant') return addPlant_(body);
     if (body.action === 'fixPlant') return fixPlant_(body);
-    const handlers = { journal: addJournal_, photo: addPhoto_, story: addStory_ };
+    if (body.action === 'findBloom') return findBloom_(body);  // read-only search, no lock needed
+    const handlers = { journal: addJournal_, photo: addPhoto_, story: addStory_, setBloom: setBloom_ };
     const fn = handlers[body.action];
     if (!fn) throw new Error('Unknown action: ' + body.action);
     const lock = LockService.getScriptLock();
